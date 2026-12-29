@@ -12,13 +12,14 @@
 
 ## 使い方（Windows）
 
-1. [Node.js](https://nodejs.org/) 22.13 以上を入れる
-2. `start.bat` をダブルクリックする（`http://localhost:4649` が開きます）
+初回は `setup.bat` をダブルクリックします。[Node.js](https://nodejs.org/)（22.13 以上）が無ければ winget で入れて、そのまま起動します。
+2回目からは `start.bat` です。どちらも `http://localhost:4649` が開きます。
 
 `npm install` は不要です。
 
 | ファイル | 役割 |
 | --- | --- |
+| `setup.bat` | 初回の準備と起動 |
 | `start.bat` | 起動 |
 | `start-lan.bat` | 同じWi-Fiのスマホからも開けるように起動。URLは「設定」に表示 |
 | `autostart-on.bat` / `autostart-off.bat` | Windowsログイン時の自動起動を入れる / 切る |
