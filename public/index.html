@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>積みくずし</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <a class="logo" href="#/"><img src="/icon.svg" alt="" width="28" height="28">積みくずし</a>
+  <nav aria-label="メイン"><a href="#/">本棚</a><a href="#/stats">まとめ</a><a href="#/settings">設定</a></nav>
+  <button class="primary" data-act="add">作品を追加</button>
+</header>
+<div id="now" role="status"></div>
+<main id="view"><p class="empty">読み込み中…</p></main>
+<dialog id="dlg"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

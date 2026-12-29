@@ -1,0 +1,14 @@
+{
+  "name": "tsumikuzushi",
+  "version": "1.0.0",
+  "description": "ノベルゲームの積みとルート攻略を管理するローカルアプリ",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/index.mjs --open",
+    "start:lan": "node --disable-warning=ExperimentalWarning src/index.mjs --open --lan",
+    "dev": "node --watch src/index.mjs",
+    "test": "node --test"
+  }
+}

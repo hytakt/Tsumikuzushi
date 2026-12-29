@@ -1,0 +1,301 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+export const GAME_STATUS = ['backlog', 'playing', 'paused', 'complete'];
+export const ROUTE_STATUS = ['todo', 'doing', 'done'];
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS games (
+  id INTEGER PRIMARY KEY,
+  title TEXT NOT NULL,
+  brand TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'backlog' CHECK (status IN ('backlog','playing','paused','complete')),
+  purchased_on TEXT,
+  store TEXT NOT NULL DEFAULT '',
+  format TEXT NOT NULL DEFAULT '' CHECK (format IN ('','dl','package')),
+  released TEXT,
+  length_minutes INTEGER,
+  score INTEGER CHECK (score BETWEEN 0 AND 100),
+  review TEXT NOT NULL DEFAULT '',
+  resume_note TEXT NOT NULL DEFAULT '',
+  order_note TEXT NOT NULL DEFAULT '',
+  exe_paths TEXT NOT NULL DEFAULT '',
+  vndb_id TEXT,
+  cover TEXT,
+  cover_nsfw INTEGER NOT NULL DEFAULT 0,
+  completed_on TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS routes (
+  id INTEGER PRIMARY KEY,
+  game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo','doing','done')),
+  spoiler INTEGER NOT NULL DEFAULT 0,
+  score INTEGER CHECK (score BETWEEN 0 AND 100),
+  review TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  cleared_on TEXT
+);
+CREATE INDEX IF NOT EXISTS routes_game ON routes(game_id);
+CREATE TABLE IF NOT EXISTS route_dependencies (
+  route_id INTEGER NOT NULL REFERENCES routes(id) ON DELETE CASCADE,
+  requires_id INTEGER NOT NULL REFERENCES routes(id) ON DELETE CASCADE,
+  PRIMARY KEY (route_id, requires_id),
+  CHECK (route_id <> requires_id)
+);
+CREATE TABLE IF NOT EXISTS play_sessions (
+  id INTEGER PRIMARY KEY,
+  game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  route_id INTEGER REFERENCES routes(id) ON DELETE SET NULL,
+  started_at TEXT NOT NULL,
+  seconds INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL CHECK (source IN ('auto','timer','manual')),
+  running INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS sessions_game ON play_sessions(game_id);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+`;
+
+export class InputError extends Error {}
+
+export const localDate = (d = new Date()) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+const text = (max) => (v) => {
+  const s = String(v ?? '');
+  if (s.length > max) throw new InputError(`${max}文字以内で入力してください`);
+  return s;
+};
+const required = (label) => (v) => {
+  const s = text(300)(v).trim();
+  if (!s) throw new InputError(`${label}を入力してください`);
+  return s;
+};
+const oneOf = (list) => (v) => {
+  if (!list.includes(v)) throw new InputError(`不正な値です: ${v}`);
+  return v;
+};
+const date = (v) => {
+  if (v === null || v === '' || v === undefined) return null;
+  const d = new Date(`${v}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(+d) || d.toISOString().slice(0, 10) !== v)
+    throw new InputError('日付が正しくありません');
+  return v;
+};
+const int = (min, max, label) => (v) => {
+  if (v === null || v === '' || v === undefined) return null;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < min || n > max) throw new InputError(`${label}は${min}〜${max}の整数で入力してください`);
+  return n;
+};
+const flag = (v) => (v ? 1 : 0);
+
+const GAME_FIELDS = {
+  title: required('タイトル'), brand: text(300), status: oneOf(GAME_STATUS), purchased_on: date,
+  store: text(300), format: oneOf(['', 'dl', 'package']), released: (v) => (v ? text(20)(v) : null),
+  length_minutes: int(0, 100000, '想定プレイ時間'), score: int(0, 100, '点数'), review: text(50000),
+  resume_note: text(5000), order_note: text(5000), exe_paths: text(5000), completed_on: date,
+};
+const ROUTE_FIELDS = {
+  name: required('ルート名'), status: oneOf(ROUTE_STATUS), spoiler: flag, score: int(0, 100, '点数'),
+  review: text(50000), note: text(5000), cleared_on: date,
+};
+
+const clean = (input, fields) =>
+  Object.fromEntries(Object.entries(input).filter(([k]) => k in fields).map(([k, v]) => [k, fields[k](v)]));
+
+const TABLES = ['games', 'routes', 'route_dependencies', 'play_sessions'];
+
+export function openStore(file) {
+  if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+  db.exec(SCHEMA);
+
+  const all = (sql, ...p) => db.prepare(sql).all(...p);
+  const get = (sql, ...p) => db.prepare(sql).get(...p);
+  const run = (sql, ...p) => db.prepare(sql).run(...p);
+  const tx = (fn) => {
+    db.exec('BEGIN');
+    try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; }
+  };
+  const insert = (table, row) => {
+    const k = Object.keys(row);
+    return Number(run(`INSERT INTO ${table} (${k.join(',')}) VALUES (${k.map(() => '?').join(',')})`, ...Object.values(row)).lastInsertRowid);
+  };
+  const update = (table, id, row) => {
+    const k = Object.keys(row);
+    if (k.length) run(`UPDATE ${table} SET ${k.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`, ...Object.values(row), id);
+  };
+  const need = (table, id, label) => {
+    const row = get(`SELECT * FROM ${table} WHERE id = ?`, id);
+    if (!row) throw Object.assign(new InputError(`${label}が見つかりません`), { status: 404 });
+    return row;
+  };
+
+  // ルートの進み具合に合わせて作品の状態を進める
+  function syncGameStatus(gameId) {
+    const game = need('games', gameId, '作品');
+    const routes = all('SELECT status FROM routes WHERE game_id = ?', gameId);
+    if (!routes.length) return;
+    const allDone = routes.every((r) => r.status === 'done');
+    if (allDone && game.status !== 'complete') update('games', gameId, { status: 'complete', completed_on: localDate() });
+    else if (!allDone && game.status === 'complete') update('games', gameId, { status: 'playing', completed_on: null });
+    else if (!allDone && game.status !== 'playing' && routes.some((r) => r.status === 'doing')) update('games', gameId, { status: 'playing' });
+  }
+
+  function setRequires(route, ids) {
+    const requires = [...new Set(ids.map(Number))];
+    const siblings = new Set(all('SELECT id FROM routes WHERE game_id = ?', route.game_id).map((r) => r.id));
+    if (requires.some((id) => !siblings.has(id) || id === route.id)) throw new InputError('解放条件に指定できないルートが含まれています');
+    run('DELETE FROM route_dependencies WHERE route_id = ?', route.id);
+    for (const id of requires) insert('route_dependencies', { route_id: route.id, requires_id: id });
+    const loop = get(`WITH RECURSIVE up(id) AS (
+      SELECT requires_id FROM route_dependencies WHERE route_id = ?
+      UNION SELECT d.requires_id FROM route_dependencies d JOIN up ON d.route_id = up.id
+    ) SELECT 1 AS hit FROM up WHERE id = ?`, route.id, route.id);
+    if (loop) throw new InputError('解放条件が循環しています（お互いをクリアしないと進めません）');
+  }
+
+  const store = {
+    db, all, get,
+    close: () => db.close(),
+
+    games() {
+      const deps = Map.groupBy(all('SELECT * FROM route_dependencies'), (d) => d.route_id);
+      const routes = Map.groupBy(
+        all('SELECT * FROM routes ORDER BY position, id').map((r) => ({ ...r, requires: (deps.get(r.id) ?? []).map((d) => d.requires_id) })),
+        (r) => r.game_id);
+      return all(`SELECT g.*, COALESCE(s.total, 0) AS total_seconds, s.last AS last_played
+        FROM games g LEFT JOIN (SELECT game_id, SUM(seconds) AS total, MAX(started_at) AS last FROM play_sessions GROUP BY game_id) s
+        ON s.game_id = g.id ORDER BY g.id DESC`).map((g) => ({ ...g, routes: routes.get(g.id) ?? [] }));
+    },
+    game: (id) => need('games', id, '作品'),
+
+    createGame(input, extra = {}) {
+      const row = clean({ title: '', ...input }, GAME_FIELDS);
+      if (row.status === 'complete' && !('completed_on' in row)) row.completed_on = localDate();
+      return tx(() => {
+        const id = insert('games', { ...row, ...extra, created_at: new Date().toISOString() });
+        (input.routes ?? []).forEach((r, i) => insert('routes', { ...clean(r, ROUTE_FIELDS), game_id: id, position: i }));
+        return id;
+      });
+    },
+    updateGame(id, input) {
+      const before = need('games', id, '作品');
+      const row = clean(input, GAME_FIELDS);
+      if (row.status && row.status !== before.status && !('completed_on' in row))
+        row.completed_on = row.status === 'complete' ? localDate() : null;
+      update('games', id, row);
+    },
+    setCover: (id, cover) => update('games', id, { cover }),
+    deleteGame(id) { need('games', id, '作品'); run('DELETE FROM games WHERE id = ?', id); },
+
+    createRoute(gameId, input) {
+      need('games', gameId, '作品');
+      return tx(() => {
+        const { n } = get('SELECT COALESCE(MAX(position), -1) + 1 AS n FROM routes WHERE game_id = ?', gameId);
+        const row = clean({ name: '', ...input }, ROUTE_FIELDS);
+        if (row.status === 'done' && !row.cleared_on) row.cleared_on = localDate();
+        const id = insert('routes', { ...row, game_id: gameId, position: n });
+        if (input.requires) setRequires(need('routes', id, 'ルート'), input.requires);
+        syncGameStatus(gameId);
+        return id;
+      });
+    },
+    updateRoute(id, input) {
+      const before = need('routes', id, 'ルート');
+      const row = clean(input, ROUTE_FIELDS);
+      if (row.status && row.status !== before.status && !row.cleared_on)
+        row.cleared_on = row.status === 'done' ? localDate() : null;
+      tx(() => {
+        update('routes', id, row);
+        if (input.requires) setRequires(before, input.requires);
+        if (row.status && row.status !== before.status) syncGameStatus(before.game_id);
+      });
+    },
+    deleteRoute(id) { need('routes', id, 'ルート'); run('DELETE FROM routes WHERE id = ?', id); },
+    orderRoutes(gameId, ids) {
+      tx(() => ids.forEach((id, i) => run('UPDATE routes SET position = ? WHERE id = ? AND game_id = ?', i, id, gameId)));
+    },
+
+    sessions: (gameId) => all('SELECT * FROM play_sessions WHERE game_id = ? ORDER BY started_at DESC LIMIT 300', gameId),
+    running: () => all('SELECT * FROM play_sessions WHERE running = 1'),
+    addSession(gameId, { started_at, minutes, route_id }) {
+      need('games', gameId, '作品');
+      const start = new Date(started_at);
+      if (Number.isNaN(+start)) throw new InputError('日時が正しくありません');
+      const m = int(1, 6000, 'プレイ時間（分）')(minutes);
+      if (m === null) throw new InputError('プレイ時間を入力してください');
+      return insert('play_sessions', { game_id: gameId, route_id: store.routeOf(gameId, route_id), started_at: start.toISOString(), seconds: m * 60, source: 'manual' });
+    },
+    routeOf(gameId, routeId) {
+      if (!routeId) return null;
+      if (need('routes', Number(routeId), 'ルート').game_id !== gameId) throw new InputError('別の作品のルートです');
+      return Number(routeId);
+    },
+    updateSession(id, input) {
+      const s = need('play_sessions', id, 'プレイ記録');
+      const row = {};
+      if ('minutes' in input) {
+        if (s.running) throw new InputError('計測中の記録は編集できません');
+        const m = int(1, 6000, 'プレイ時間（分）')(input.minutes);
+        if (m === null) throw new InputError('プレイ時間を入力してください');
+        row.seconds = m * 60;
+      }
+      if ('route_id' in input) row.route_id = store.routeOf(s.game_id, input.route_id);
+      update('play_sessions', id, row);
+    },
+    deleteSession(id) {
+      if (need('play_sessions', id, 'プレイ記録').running) throw new InputError('計測中の記録は削除できません');
+      run('DELETE FROM play_sessions WHERE id = ?', id);
+    },
+
+    // 計測の開始。プレイし始めた作品は自動で「プレイ中」にする
+    startSession(gameId, source, routeId = null, now = new Date()) {
+      const game = need('games', gameId, '作品');
+      if (get('SELECT 1 AS hit FROM play_sessions WHERE game_id = ? AND running = 1', gameId)) throw new InputError('この作品はすでに計測中です');
+      if (game.status === 'backlog' || game.status === 'paused') update('games', gameId, { status: 'playing' });
+      const route = store.routeOf(gameId, routeId) ?? get("SELECT id FROM routes WHERE game_id = ? AND status = 'doing' ORDER BY position LIMIT 1", gameId)?.id ?? null;
+      return insert('play_sessions', { game_id: gameId, route_id: route, started_at: now.toISOString(), source, running: 1 });
+    },
+    touchSession: (id, seconds) => update('play_sessions', id, { seconds: Math.max(0, Math.round(seconds)) }),
+    stopSession(id, now = new Date()) {
+      const s = need('play_sessions', id, 'プレイ記録');
+      if (!s.running) return;
+      const seconds = s.source === 'timer' ? Math.round((now - new Date(s.started_at)) / 1000) : s.seconds;
+      // 起動確認だけのような1分未満の記録は残さない
+      if (seconds < 60) run('DELETE FROM play_sessions WHERE id = ?', id);
+      else update('play_sessions', id, { seconds, running: 0 });
+      return seconds >= 60;
+    },
+    // 前回の終了時に閉じられなかった自動計測を、最後に確認できた時点で閉じる
+    closeStaleAuto() { for (const s of all("SELECT id FROM play_sessions WHERE running = 1 AND source = 'auto'")) store.stopSession(s.id); },
+
+    setting: (key, fallback = null) => { const r = get('SELECT value FROM settings WHERE key = ?', key); return r ? JSON.parse(r.value) : fallback; },
+    setSetting: (key, value) => { run('INSERT INTO settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, JSON.stringify(value)); },
+
+    exportAll: () => ({ app: 'tsumikuzushi', version: 1, exported_at: new Date().toISOString(), ...Object.fromEntries(TABLES.map((t) => [t, all(`SELECT * FROM ${t}`)])) }),
+    importAll(data, backupFile) {
+      if (data?.app !== 'tsumikuzushi' || data.version !== 1 || TABLES.some((t) => !Array.isArray(data[t]))) throw new InputError('このアプリのバックアップファイルではありません');
+      if (backupFile) run('VACUUM INTO ?', backupFile);
+      const columns = Object.fromEntries(TABLES.map((t) => [t, new Set(all(`PRAGMA table_info(${t})`).map((c) => c.name))]));
+      try {
+        tx(() => {
+          run('DELETE FROM games');
+          for (const t of TABLES) for (const row of data[t]) {
+            const r = Object.fromEntries(Object.entries(row).filter(([k]) => columns[t].has(k)));
+            if ('running' in r) r.running = 0;
+            // 表紙はファイル名だけを許可する
+            if (r.cover && !/^v\d+\.(jpg|png|webp)$/.test(r.cover)) r.cover = null;
+            insert(t, r);
+          }
+        });
+      } catch (e) { throw new InputError(`バックアップを読み込めませんでした。元のデータはそのままです（${e.message}）`); }
+    },
+  };
+  return store;
+}

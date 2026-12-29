@@ -1,0 +1,5 @@
+node_modules/
+# 遊んだ記録は個人データなのでコミットしない
+data/
+*.sqlite*
+*.log
