@@ -32,3 +32,10 @@ jobs:
           $new = Wait-App { param($s) $s.build -ne $old.build -and $s.watcher -eq 'ok' }
           "replaced $($old.build) with $($new.build)"
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stop-old.ps1 -Port 4649
+          Start-Sleep 2
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/shortcut.ps1
+          $lnk = Get-ChildItem ([Environment]::GetFolderPath('Desktop')) -Filter '*.lnk' | Sort-Object LastWriteTime | Select-Object -Last 1
+          Invoke-Item -LiteralPath $lnk.FullName
+          $null = Wait-App { param($s) $s.watcher -eq 'ok' }
+          "started from the shortcut $($lnk.Name)"
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stop-old.ps1 -Port 4649
