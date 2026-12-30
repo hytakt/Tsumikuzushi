@@ -113,6 +113,47 @@ export function siglusProgress(all, routes) {
   return r;
 }
 
+/* NeXAS：Save/Script.dat の台本ごとの既読印と、Script.pac の一覧（名前と大きさだけ） */
+export function nexasRead(b) {
+  const out = new Map();
+  for (let p = 4; p + 72 <= b.length;) {
+    const total = b.readUInt32LE(p + 64), end = p + 72 + 4 * total;
+    if (end > b.length) return null; // 知らない形式
+    let read = 0; for (let i = 0; i < total; i++) if (b.readUInt32LE(p + 68 + 4 * i)) read++;
+    out.set(sjis(b.subarray(p, p + 64)), total ? read / total : 0);
+    p = end;
+  }
+  return out;
+}
+const sjis = (b) => { const n = b.indexOf(0); return new TextDecoder('shift_jis').decode(n < 0 ? b : b.subarray(0, n)).replace(/\.bin$/i, ''); };
+export async function nexasList(file) {
+  const f = await open(file);
+  const at = async (pos, n) => { const b = Buffer.alloc(n); await f.read(b, 0, n, pos); return b; };
+  try {
+    const { size } = await f.stat(), count = (await at(4, 4)).readUInt32LE(0), n = (await at(size - 4, 4)).readUInt32LE(0);
+    if ((await at(0, 3)).toString('latin1') !== 'PAC' || count > 20000 || n > 5e6 || n + 16 > size) return new Map();
+    const d = await at(size - 4 - n, n); let p = 0;
+    const bit = () => { if (p >= n * 8) throw new Error('unsupported'); const v = ((d[p >> 3] ^ 255) >> (7 - (p & 7))) & 1; p++; return v; };
+    const tree = (deep = 0) => { if (deep > 64) throw new Error('unsupported'); if (bit()) return [tree(deep + 1), tree(deep + 1)]; let v = 0; for (let i = 0; i < 8; i++) v = v * 2 + bit(); return v; };
+    const root = tree(), raw = Buffer.alloc(count * 76);
+    for (let i = 0; i < raw.length; i++) { let x = root; while (Array.isArray(x)) x = x[bit()]; raw[i] = x; }
+    return new Map(Array.from({ length: count }, (_, i) => [sjis(raw.subarray(i * 76, i * 76 + 64)), raw.readUInt32LE(i * 76 + 68)]));
+  } finally { await f.close(); }
+}
+export function nexasProgress(read, sizes, routes) {
+  const story = [...sizes].filter(([n]) => !/^(System|Effect|EventMode|ReplayMode|Staffroll|Update)$/i.test(n));
+  const rate = (list) => { const t = list.reduce((a, [, s]) => a + s, 0); return t ? (list.reduce((a, [n, s]) => a + s * (read.get(n) ?? 0), 0) / t) * 100 : null; };
+  const r = { percent: rate(story), routes: {}, done: [], started: [] };
+  for (const [name, c] of routes) {
+    if (!c.last) continue;
+    const pct = rate(story.filter(([n]) => new RegExp(c.scripts).test(n)));
+    if (pct !== null) r.routes[name] = pct;
+    if ((read.get(c.last) ?? 0) >= 0.9) r.done.push(name); // 最後の台本を読み終えたらクリア
+    else if (pct > 0) r.started.push(name);
+  }
+  return r;
+}
+
 /* XP3 のファイル一覧（名前と大きさだけ。中身は取り出さない） */
 async function xp3List(file) {
   const f = await open(file);
@@ -188,7 +229,7 @@ export async function readProgress(dir, rule = {}, since = null) {
   const routes = Object.entries(rule.routes ?? {});
   const stage = (names) => { if (rule.common && names.length && names.every((n) => new RegExp(rule.common).test(n))) r.stage = '共通ルート'; };
 
-  const ksd = find(/su\.ksd$/i), artemis = find(/^saveg\.dat$/i), reallive = find(/^read\.sav$/i);
+  const ksd = find(/su\.ksd$/i), artemis = find(/^saveg\.dat$/i), reallive = find(/^read\.sav$/i), nexas = find(/^script\.dat$/i);
   if (ksd) {
     const flags = ksdPairs(decodeKsd(await readFile(ksd)));
     for (const [name, c] of routes) {
@@ -218,6 +259,9 @@ export async function readProgress(dir, rule = {}, since = null) {
     const siglus = !(await stat(join(dir, 'SEEN.TXT')).catch(() => null));
     if (!siglus) r.percent = await readRealLive(dir, reallive).catch(() => null);
     else { let scenes = null; try { scenes = decodeSiglus(await readFile(reallive)); } catch { /* 知らない形式 */ } if (scenes) Object.assign(r, siglusProgress(scenes, routes)); }
+  } else if (nexas) {
+    const read = nexasRead(await readFile(nexas)), sizes = await nexasList(join(dir, 'Script.pac')).catch(() => new Map());
+    if (read && sizes.size) Object.assign(r, nexasProgress(read, sizes, routes));
   }
   return r;
 }

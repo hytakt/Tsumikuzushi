@@ -501,3 +501,20 @@ test('ATRI：バッドは読了、本筋は途中と判定し、読み直しで�
     assert.deepEqual(one(s, g).routes.map((r) => [r.status, r.cleared_on]), [['doing', null], ['done', null], ['todo', null]]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('NeXAS：台本ごとの既読から、ルートのクリアと途中を判定する', async () => {
+  const { readProgress, nexasRead } = await import('../src/saves.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'nx-')); mkdirSync(join(dir, 'save'));
+  const rec = (n, read, total) => { const b = Buffer.alloc(72 + 4 * total); b.write(`${n}.bin`, 'latin1'); b.writeUInt32LE(total, 64); for (let i = 0; i < read; i++) b.writeUInt32LE(1, 68 + 4 * i); return b; };
+  writeFileSync(join(dir, 'save', 'Script.dat'), Buffer.concat([Buffer.from([100, 0, 0, 0]), rec('System', 5, 9), rec('a01', 10, 10), rec('a02', 10, 10), rec('b01', 5, 10)]));
+  // 一覧はハフマン符号。ここでは全バイトを8ビットのまま並べる木を使う
+  const list = [['System', 999], ['a01', 100], ['a02', 100], ['b01', 100], ['b02', 100]], raw = Buffer.alloc(list.length * 76);
+  list.forEach(([n, size], i) => { raw.write(`${n}.bin`, i * 76, 'latin1'); raw.writeUInt32LE(size, i * 76 + 68); });
+  const bits = (v) => v.toString(2).padStart(8, '0'), tree = (lo, hi) => (hi - lo === 1 ? `0${bits(lo)}` : `1${tree(lo, (lo + hi) / 2)}${tree((lo + hi) / 2, hi)}`);
+  let s = tree(0, 256) + [...raw].map(bits).join(''); s = s.padEnd(Math.ceil(s.length / 8) * 8, '0');
+  const idx = Buffer.from(s.match(/.{8}/g).map((x) => parseInt(x, 2) ^ 255)), n = Buffer.alloc(4), head = Buffer.alloc(12); n.writeUInt32LE(idx.length); head.write('PAC'); head.writeUInt32LE(list.length, 4);
+  writeFileSync(join(dir, 'Script.pac'), Buffer.concat([head, Buffer.alloc(40), idx, n]));
+  const p = await readProgress(dir, { routes: { A: { scripts: '^a', last: 'a02' }, B: { scripts: '^b', last: 'b02' } } });
+  assert.deepEqual([p.done, p.started, p.routes, p.percent], [['A'], ['B'], { A: 100, B: 25 }, 62.5]);
+  assert.equal(nexasRead(Buffer.alloc(200, 255)), null);
+});

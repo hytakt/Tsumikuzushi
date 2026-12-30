@@ -4,6 +4,7 @@
   "v23740": {"complete": "allclear", "routes": {"春風": {"done": "cf_hk"}}},
   "v26523": {"complete": "allclear", "routes": {"前半": {"done": "d15.txt*start"}, "TRUE": {"started": "d15.txt*start", "done": "clear"}}},
   "v27448": {"routes": {"BAD": {"done": "ac_b601クリア"}, "HAPPY": {"started": "b403.ks*start"}}},
+  "v182": {"routes": {"海己": {"scripts": "^海己(1[2-9]|2\\d)$", "last": "海己22"}, "凛奈": {"scripts": "^凛奈(09|1\\d|20)$", "last": "凛奈20"}, "奈緒子": {"scripts": "^奈緒子(1[1-9]|2\\d)$", "last": "奈緒子24"}, "宮穂": {"scripts": "^宮穂(1[1-9]|2\\d)$", "last": "宮穂22"}, "静": {"scripts": "^静(1[3-9]|2\\d)$", "last": "静21"}, "沙衣里": {"scripts": "^沙衣里(1[2-9])$", "last": "沙衣里19"}, "茜": {"scripts": "^茜(04|05)$", "last": "茜05"}, "ノーマル": {"scripts": "^共通ＢＡＤエンディング$", "last": "共通ＢＡＤエンディング"}, "約束の日": {"scripts": "^グランドエンディング", "last": "グランドエンディング01"}}},
   "v22899": {"routes": {"ヒナミ": {"done": "hinamiclear"}, "美岬": {"done": "misakiclear"}, "奈々瀬": {"done": "nanaseclear"}, "TRUE": {"done": "fuminoclear"}}, "common": "^01_c_"},
   "v31055": {"routes": {"千咲都": {"done": "chisatoclear"}, "妙花": {"done": "taekaclear"}, "ノア": {"done": "noahclear"}, "グランド": {"started": "d05_g"}, "姫瑠": {"started": "d06_"}}},
   "v57": {"scripts": "^scenario/cap\\d+/([^/]+)\\.ks$", "routes": {"さち": {"script": "end_sachi"}, "灯花": {"script": "end_touka"}, "夏咲": {"script": "end_natumi"}, "璃々子": {"script": "end_ririko"}}},
