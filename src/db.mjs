@@ -56,6 +56,22 @@ CREATE TABLE IF NOT EXISTS play_sessions (
   running INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS sessions_game ON play_sessions(game_id);
+-- しゃべったり書いたりした感想の素材と、それをまとめた記事（作品ごとに1本）
+CREATE TABLE IF NOT EXISTS memos (
+  id INTEGER PRIMARY KEY,
+  game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  route_id INTEGER REFERENCES routes(id) ON DELETE SET NULL,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS memos_game ON memos(game_id);
+CREATE TABLE IF NOT EXISTS articles (
+  game_id INTEGER PRIMARY KEY REFERENCES games(id) ON DELETE CASCADE,
+  title TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  url TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS found_games (
   dir TEXT PRIMARY KEY,
   path TEXT NOT NULL,
@@ -124,10 +140,13 @@ const ROUTE_FIELDS = {
   review: text(50000), note: text(5000), cleared_on: date,
 };
 
+const memoText = (v) => { const s = text(50000)(v).trim(); if (!s) throw new InputError('感想が空です'); return s; };
+const ARTICLE_FIELDS = { title: text(300), body: text(100000), url: (v) => { const s = text(500)(v).trim(); if (s && !/^https:\/\//.test(s)) throw new InputError('記事のURLは https:// から始めてください'); return s; } };
 const clean = (input, fields) =>
   Object.fromEntries(Object.entries(input).filter(([k]) => k in fields).map(([k, v]) => [k, fields[k](v)]));
 
 const TABLES = ['games', 'routes', 'route_dependencies', 'play_sessions'];
+const LATER = ['plans', 'memos', 'articles']; // あとから増えた表。古いバックアップには無い
 
 export function openStore(file) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
@@ -277,9 +296,11 @@ export function openStore(file) {
       const routes = Map.groupBy(
         all('SELECT * FROM routes ORDER BY position, id').map((r) => ({ ...r, requires: (deps.get(r.id) ?? []).map((d) => d.requires_id) })),
         (r) => r.game_id);
+      const memos = new Map(all('SELECT game_id, COUNT(*) AS n FROM memos GROUP BY game_id').map((m) => [m.game_id, m.n]));
+      const articles = new Map(all("SELECT game_id, title, url FROM articles WHERE title <> '' OR body <> ''").map((a) => [a.game_id, { title: a.title, url: a.url }]));
       return all(`SELECT g.*, COALESCE(s.total, 0) + g.past_seconds AS total_seconds, MAX(COALESCE(s.last, ''), COALESCE(g.past_last, '')) AS last_played
         FROM games g LEFT JOIN (SELECT game_id, SUM(seconds) AS total, MAX(started_at) AS last FROM play_sessions GROUP BY game_id) s
-        ON s.game_id = g.id ORDER BY g.id DESC`).map((g) => ({ ...g, last_played: g.last_played || null, progress: g.progress ? JSON.parse(g.progress) : null, routes: routes.get(g.id) ?? [] }));
+        ON s.game_id = g.id ORDER BY g.id DESC`).map((g) => ({ ...g, last_played: g.last_played || null, progress: g.progress ? JSON.parse(g.progress) : null, memo_count: memos.get(g.id) ?? 0, article: articles.get(g.id) ?? null, routes: routes.get(g.id) ?? [] }));
     },
     game: (id) => need('games', id, '作品'),
 
@@ -316,6 +337,10 @@ export function openStore(file) {
         });
         run('UPDATE play_sessions SET game_id = ?, route_id = NULL WHERE game_id = ?', to, from);
         run('UPDATE found_games SET game_id = ? WHERE game_id = ?', to, from);
+        run('UPDATE memos SET game_id = ?, route_id = NULL WHERE game_id = ?', to, from);
+        // 記事が両方にあるときは、消さずにもう片方の感想として残す
+        const art = get('SELECT * FROM articles WHERE game_id = ?', from);
+        if (art && !run('UPDATE OR IGNORE articles SET game_id = ? WHERE game_id = ?', to, from).changes) insert('memos', { game_id: to, body: `${art.title}\n${art.body}`.trim(), created_at: art.updated_at });
         run('UPDATE OR IGNORE plans SET key = ? WHERE key = ?', `g:${to}`, `g:${from}`);
         run('DELETE FROM plans WHERE key = ?', `g:${from}`);
         run('DELETE FROM games WHERE id = ?', from);
@@ -371,6 +396,25 @@ export function openStore(file) {
     deleteRoute(id) { markEdited(need('routes', id, 'ルート').game_id); run('DELETE FROM routes WHERE id = ?', id); },
     orderRoutes(gameId, ids) {
       tx(() => ids.forEach((id, i) => run('UPDATE routes SET position = ? WHERE id = ? AND game_id = ?', i, id, gameId)));
+    },
+
+    writing: (gameId) => { need('games', gameId, '作品'); return { memos: all('SELECT * FROM memos WHERE game_id = ? ORDER BY id', gameId), article: get('SELECT * FROM articles WHERE game_id = ?', gameId) ?? { title: '', body: '', url: '' } }; },
+    addMemo(gameId, { body, route_id }) {
+      need('games', gameId, '作品');
+      return insert('memos', { game_id: gameId, route_id: store.routeOf(gameId, route_id), body: memoText(body), created_at: new Date().toISOString() });
+    },
+    updateMemo(id, input) {
+      const m = need('memos', id, '感想'), row = {};
+      if ('body' in input) row.body = memoText(input.body);
+      if ('route_id' in input) row.route_id = store.routeOf(m.game_id, input.route_id);
+      update('memos', id, row);
+    },
+    deleteMemo(id) { need('memos', id, '感想'); run('DELETE FROM memos WHERE id = ?', id); },
+    saveArticle(gameId, input) {
+      need('games', gameId, '作品');
+      const row = clean(input, ARTICLE_FIELDS), old = get('SELECT * FROM articles WHERE game_id = ?', gameId);
+      const a = { title: '', body: '', url: '', ...old, ...row };
+      run('INSERT INTO articles (game_id, title, body, url, updated_at) VALUES (?,?,?,?,?) ON CONFLICT(game_id) DO UPDATE SET title = excluded.title, body = excluded.body, url = excluded.url, updated_at = excluded.updated_at', gameId, a.title, a.body, a.url, new Date().toISOString());
     },
 
     sessions: (gameId) => all('SELECT * FROM play_sessions WHERE game_id = ? ORDER BY started_at DESC LIMIT 300', gameId),
@@ -429,11 +473,11 @@ export function openStore(file) {
     setting: (key, fallback = null) => { const r = get('SELECT value FROM settings WHERE key = ?', key); return r ? JSON.parse(r.value) : fallback; },
     setSetting: (key, value) => { run('INSERT INTO settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, JSON.stringify(value)); },
 
-    exportAll: () => ({ app: 'tsumikuzushi', version: 1, exported_at: new Date().toISOString(), ...Object.fromEntries([...TABLES, 'plans'].map((t) => [t, all(`SELECT * FROM ${t}`)])) }),
+    exportAll: () => ({ app: 'tsumikuzushi', version: 1, exported_at: new Date().toISOString(), ...Object.fromEntries([...TABLES, ...LATER].map((t) => [t, all(`SELECT * FROM ${t}`)])) }),
     importAll(data, backupFile) {
       if (data?.app !== 'tsumikuzushi' || data.version !== 1 || TABLES.some((t) => !Array.isArray(data[t]))) throw new InputError('このアプリのバックアップファイルではありません');
       if (backupFile) run('VACUUM INTO ?', backupFile);
-      const tables = Array.isArray(data.plans) ? [...TABLES, 'plans'] : TABLES;
+      const tables = [...TABLES, ...LATER.filter((t) => Array.isArray(data[t]))];
       const columns = Object.fromEntries(tables.map((t) => [t, new Set(all(`PRAGMA table_info(${t})`).map((c) => c.name))]));
       try {
         tx(() => {

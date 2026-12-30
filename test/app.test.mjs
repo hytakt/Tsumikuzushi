@@ -441,3 +441,29 @@ test('選んだ作品をまとめてコンプ登録し、形跡から登録し�
   assert.equal((await sc.link(dup, 'v3')).id, g);
   assert.deepEqual([s.games().some((x) => x.id === dup), one(s, g).exe_paths, one(s, g).review, one(s, g).total_seconds], [false, 'C:\\w\\a.exe', 'よい', 1800]);
 });
+
+test('感想メモと記事を保存し、バックアップと統合で失わない', () => {
+  const s = openStore(':memory:');
+  const a = s.createGame({ title: '夏', routes: [{ name: '真相', spoiler: true }] }), b = s.createGame({ title: '夏2' });
+  const m = s.addMemo(b, { body: ' よかった ' }); s.updateMemo(m, { body: 'とてもよかった' });
+  s.saveArticle(b, { title: '題', body: '本文' }); s.saveArticle(b, { url: 'https://note.com/x' });
+  assert.throws(() => s.saveArticle(b, { url: 'javascript:alert(1)' }), /https/);
+  assert.throws(() => s.addMemo(a, { body: '  ' }), /空/);
+  assert.deepEqual([one(s, b).memo_count, one(s, b).article], [1, { title: '題', url: 'https://note.com/x' }]);
+  const t = openStore(':memory:'); t.importAll(JSON.parse(JSON.stringify(s.exportAll())));
+  assert.equal(t.writing(b).article.body, '本文'); assert.equal(t.writing(b).memos[0].body, 'とてもよかった');
+  s.saveArticle(a, { title: '先', body: '先の本文' }); s.mergeGame(b, a);
+  assert.deepEqual([s.writing(a).article.title, s.writing(a).memos.map((x) => x.body)], ['先', ['とてもよかった', '題\n本文']]);
+  const old = s.exportAll(); delete old.memos; delete old.articles; t.importAll(old); assert.equal(t.games().length, 1);
+});
+
+test('依頼文はネタバレを伏せ、返事を題名と本文に分け、noteで使える書式にする', async () => {
+  const { buildPrompt, parseArticle, toHtml } = await import('../public/article.js');
+  const g = { title: '夏', brand: 'K', released: null, score: 90, total_seconds: 7200, status: 'complete', review: '', routes: [{ id: 1, name: 'アキ', spoiler: 0 }, { id: 2, name: '黒幕', spoiler: 1 }] };
+  const memos = [{ route_id: 2, body: '最後やばい' }];
+  assert.ok(!buildPrompt(g, memos).includes('黒幕') && buildPrompt(g, memos).includes('最後やばい') && buildPrompt(g, memos).includes('アキ'));
+  assert.ok(buildPrompt(g, memos, { spoiler: true }).includes('黒幕'));
+  assert.deepEqual(parseArticle('```markdown\n# 題名\n\n## 見出し\n本文\n\n---確認---\n- 名前\n```'), { title: '題名', body: '## 見出し\n本文', check: '- 名前' });
+  assert.equal(parseArticle('本文だけ\n\n---\n\n続き').body, '本文だけ\n\n---\n\n続き');
+  assert.equal(toHtml('## 見**「出」**し\n一行\n二行\n\n- a\n- b\n\n**太字**で始まる <script>\n---\n> 引用'), '<h2>見<strong>「出」</strong>し</h2>\n<p>一行<br>二行</p>\n<ul><li>a</li><li>b</li></ul>\n<p><strong>太字</strong>で始まる &lt;script&gt;</p>\n<hr>\n<blockquote><p>引用</p></blockquote>');
+});

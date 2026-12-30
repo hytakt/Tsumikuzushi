@@ -1,3 +1,4 @@
+import { buildPrompt, parseArticle, toHtml } from './article.js';
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const STATUS = { playing: 'プレイ中', backlog: '積み', paused: '中断', complete: 'コンプ' };
@@ -183,7 +184,7 @@ async function gamePage(id) {
       ${tentative(g) ? `<div class="pickbar row between" style="margin:10px 0 0"><span>${{ preset: `攻略情報を調べて作った案です。合っていれば確定してください。`, auto: 'VNDBのメインキャラを並べただけの仮です。攻略できないキャラや、足りないルートがあるかもしれません。', edited: '手を入れた仮のルートです。合っていれば確定してください。' }[g.routes_state]} 確定するまで達成率には数えません。</span><button class="primary" data-act="confirm">これで確定</button></div>` : ''}
       ${g.order_note ? `<p class="prose" style="margin-top:8px"><span class="sub">攻略順メモ</span><br>${esc(g.order_note)}</p>` : ''}
       ${g.routes.length ? `<div class="chart" tabindex="0" aria-label="ルート図"><div class="flow"><svg aria-hidden="true"></svg>${columns(g).map((c) => `<div class="col">${c.map((r) => routeCard(g, r)).join('')}</div>`).join('')}</div></div>` : '<p class="empty">ルートを追加すると、ここに攻略の流れと達成率が出ます。</p>'}</section>
-    ${g.review ? `<section><h2>感想</h2><p class="prose" style="margin-top:8px">${esc(g.review)}</p></section>` : ''}
+    <section><div class="row between"><h2>感想</h2><a href="#/write/${g.id}">${g.memo_count || g.article ? '感想と記事を開く' : 'しゃべって感想を残す'}</a></div>${g.review ? `<p class="prose" style="margin-top:8px">${esc(g.review)}</p>` : ''}<p class="sub">${[g.memo_count ? `メモ${g.memo_count}件` : '', g.article ? `記事『${esc(g.article.title || '題名なし')}』${g.article.url ? `（<a href="${esc(g.article.url)}" target="_blank" rel="noreferrer">公開済み</a>）` : '（下書き）'}` : ''].filter(Boolean).join('・') || (g.review ? '' : 'まだありません。')}</p></section>
     <section><div class="row between"><h2>プレイ記録</h2><button data-act="session-add">記録を手入力</button></div>
       ${sessions.length ? `<div class="scroll"><table class="num"><thead><tr><th>開始</th><th>時間</th><th>ルート</th><th>記録方法</th><th></th></tr></thead><tbody>${sessions.map((s) => { const r = routeIn(g, s.route_id); return `<tr><td>${new Date(s.started_at).toLocaleString('ja-JP', { dateStyle: 'short', timeStyle: 'short' })}</td><td>${s.running ? '計測中' : hours(s.seconds)}</td><td>${r ? esc(routeName(r)) : ''}</td><td>${SOURCE[s.source]}</td><td style="text-align:right">${s.running ? '' : `<button class="text" data-act="session-edit" data-id="${s.id}" data-min="${Math.round(s.seconds / 60)}" data-route-id="${s.route_id ?? ''}">修正</button>`}</td></tr>`; }).join('')}</tbody></table></div>` : `<p class="empty">まだ記録がありません。${g.exe_paths ? 'ゲームを起動すると自動で記録されます。' : '「作品を編集」でゲームのexeを登録すると、起動中の時間が自動で記録されます。'}</p>`}</section>`;
 }
@@ -217,6 +218,104 @@ async function statsPage() {
 
 /* ---------- 設定 ---------- */
 const WATCH = { ok: '動いています。登録したexeの起動を15秒ごとに確認します。', starting: '準備中です。', unsupported: 'Windowsで動かしたときだけ使えます。タイマーと手入力は使えます。', error: 'プロセス一覧を取得できていません。30秒ごとに再試行します。' };
+/* ---------- 感想と記事 ---------- */
+function writeList() {
+  const row = (g) => `<a class="wrow" href="#/write/${g.id}">${cover(g, false)}<span><b>${esc(g.title)}</b><br><span class="sub">${esc([g.memo_count ? `メモ${g.memo_count}件` : '', g.article ? (g.article.url ? '公開済み' : '記事の下書きあり') : ''].filter(Boolean).join('・') || g.brand)}</span></span></a>`;
+  const has = state.games.filter((g) => g.memo_count || g.article), rest = state.games.filter((g) => !has.includes(g) && ['complete', 'playing'].includes(g.status)), other = state.games.length - has.length - rest.length;
+  return `<h1>感想</h1><p class="sub">作品を選んでしゃべると、感想がたまります。まとめて記事にして、noteに貼り付けられます。</p>
+    ${has.length ? `<section style="margin-top:24px"><h2>書いている作品</h2><div class="wlist">${has.map(row).join('')}</div></section>` : ''}
+    <section style="margin-top:24px"><h2>まだ感想がない作品</h2>${rest.length ? `<div class="wlist">${rest.map(row).join('')}</div>` : '<p class="empty">コンプかプレイ中の作品がここに並びます。</p>'}${other ? `<p class="sub" style="margin-top:12px">積みと中断の作品は、本棚から作品を開くと感想を残せます。</p>` : ''}</section>`;
+}
+const write = { id: null, memos: [], article: {}, spoiler: false, length: 'normal', check: '' };
+const Speech = window.isSecureContext && (window.SpeechRecognition ?? window.webkitSpeechRecognition);
+async function writePage(id) {
+  const g = game(id); if (!g) return '<p class="empty">この作品は見つかりませんでした。<a href="#/">本棚に戻る</a></p>';
+  await flushArticle();
+  if (write.id !== g.id) Object.assign(write, { id: g.id, check: '' });
+  Object.assign(write, await api('GET', `/games/${g.id}/writing`));
+  const a = write.article, ready = write.memos.length || g.review || g.routes.some((r) => r.review);
+  return `<p class="sub"><a href="#/game/${g.id}">${esc(g.title)}</a></p><h1>感想と記事</h1>
+    <section style="margin-top:20px"><h2>1. しゃべる</h2>
+      ${Speech ? `<p class="sub">順番も言い直しも気にせず、思いついたまま話してください。話した分から保存します。音声は、文字にするためにブラウザの提供元（ChromeならGoogle、EdgeならMicrosoft）へ送られます。</p>` : `<p class="sub">このブラウザではマイクのボタンを使えません。下の欄を押して、スマホならキーボードのマイク、WindowsならWindowsキー＋Hで音声入力できます。</p>`}
+      <div class="stack" style="margin-top:12px">${g.routes.length ? `<label>どこの話か<select id="memo-route" style="width:auto;max-width:100%;display:block">${options(Object.fromEntries([['', '作品全体'], ...g.routes.map((r) => [` ${r.id}`, routeName(r)])]), '')}</select></label>` : ''}
+        ${Speech ? '<div><button class="primary talk" data-act="talk">しゃべる</button></div><p id="heard" class="heard" hidden aria-live="off"></p>' : ''}
+        <details ${Speech ? '' : 'open'}><summary>文字で書く</summary><textarea id="memo-text" rows="4" aria-label="感想を文字で書く" style="margin:8px 0"></textarea><button data-act="memo-add">残す</button></details></div>
+      <div class="memos">${write.memos.map((m) => `<article><p class="prose">${esc(m.body)}</p><div class="row between"><span class="sub">${day(m.created_at)}${m.route_id && routeIn(g, m.route_id) ? `・${esc(routeName(routeIn(g, m.route_id)))}` : ''}</span><button class="text" data-act="memo-edit" data-id="${m.id}">直す</button></div></article>`).join('')}</div></section>
+    <section><h2>2. 記事にまとめる</h2><p class="sub">感想とまとめ方の指示をコピーして、Claudeを開きます。そこに貼り付けて送り、返ってきた記事を全部コピーして戻ってきてください。</p>
+      <div class="row" style="margin:12px 0"><label class="check"><input type="checkbox" id="w-spoiler" ${write.spoiler ? 'checked' : ''}>ネタバレありで書く</label><label class="check">長さ<select id="w-length" style="width:auto">${options({ short: '短め', normal: 'ふつう', long: '長め' }, write.length)}</select></label></div>
+      <div class="row"><button class="primary" data-act="ask" ${ready ? '' : 'disabled'}>コピーしてClaudeを開く</button><button data-act="paste-article">返ってきた記事を貼り付ける</button>${ready ? '' : '<span class="sub">先に感想を残してください</span>'}</div></section>
+    <section><h2>3. noteに出す</h2>
+      ${write.check ? `<div class="pickbar" style="margin-top:12px"><b>確認してほしいところ</b><p class="prose">${esc(write.check)}</p></div>` : ''}
+      <div class="wedit"><div class="stack" style="align-content:start"><label>題名<input id="a-title" maxlength="300" value="${esc(a.title)}"></label><label>本文<textarea id="a-body" rows="18" placeholder="## 見出し、**太字** が使えます">${esc(a.body)}</textarea></label></div>
+        <div><p class="sub">仕上がり</p><div class="preview" id="preview">${toHtml(a.body) || '<p class="sub">本文を入れると、ここに仕上がりが出ます。</p>'}</div></div></div>
+      <div class="row" style="margin-top:14px"><button data-act="copy-title">題名をコピー</button><button class="primary" data-act="copy-body">本文をコピー</button><a href="https://note.com/notes/new" target="_blank" rel="noreferrer">noteの新しい記事を開く</a></div>
+      <p class="sub" style="margin-top:6px">本文は見出しや太字がついたままコピーされます。noteの本文欄に貼り付け、内容を確かめてから公開してください。</p>
+      <label style="margin-top:14px">公開した記事のURL（公開したら入れておくと、作品ページから確認できます）<input id="a-url" type="url" placeholder="https://note.com/…" value="${esc(a.url)}"></label></section>`;
+}
+// 入力した記事は、手を止めたときに保存する
+let dirty = null, dirtyTimer;
+async function flushArticle() { clearTimeout(dirtyTimer); if (!dirty) return; const { id, ...v } = dirty; dirty = null; try { await api('PUT', `/games/${id}/article`, v); } catch (e) { dirty ??= { id, ...v }; throw e; } const g = game(id); if (g) await load(); }
+function editArticle(v) { dirty = { ...dirty, id: write.id, ...v }; clearTimeout(dirtyTimer); dirtyTimer = setTimeout(() => flushArticle().catch((e) => toast(e.message)), 700); }
+
+// 音声入力。沈黙でブラウザが止めても、止めるを押すまで続ける。話した分から保存する
+const talk = { on: false, rec: null, memo: null, text: '', saving: Promise.resolve() };
+function talkSave() {
+  const { game: gid, route } = talk;
+  talk.saving = talk.saving.then(async () => {
+    const body = talk.text.trim(); if (!body) return;
+    if (talk.memo) await api('PATCH', `/memos/${talk.memo}`, { body }); else talk.memo = (await api('POST', `/games/${gid}/memos`, { body, route_id: route })).id;
+    talk.failed = false;
+  }).catch((e) => { talk.failed = true; toast(`感想を保存できませんでした。${e.message}`); });
+}
+function talkStart() {
+  const rec = new Speech();
+  Object.assign(rec, { lang: 'ja-JP', continuous: true, interimResults: true });
+  Object.assign(talk, { on: true, rec, memo: null, text: '', game: write.id, route: Number($('#memo-route')?.value.trim()) || null, error: '' });
+  let interim = '';
+  const show = () => { const h = $('#heard'); if (h) { h.hidden = false; h.textContent = `${talk.text}${interim}` || '聞いています…'; h.scrollTop = h.scrollHeight; } };
+  rec.onresult = (e) => {
+    interim = ''; let added = false;
+    for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript; if (e.results[i].isFinal) { talk.text += `${t.trim()}\n`; added = true; } else interim += t; }
+    show(); if (added) talkSave();
+  };
+  rec.onerror = (e) => {
+    if (e.error === 'no-speech' || e.error === 'aborted') return;
+    talk.on = false;
+    talk.error = { 'not-allowed': 'マイクが許可されていません。アドレス欄の左のアイコンから、マイクを許可してください', 'audio-capture': 'マイクが見つかりません', network: '音声を文字にするサービスに接続できませんでした' }[e.error] ?? `音声入力が止まりました（${e.error}）`;
+  };
+  rec.onend = async () => {
+    if (interim.trim()) { talk.text += `${interim.trim()}\n`; interim = ''; talkSave(); } // 途中で切れた分も残す
+    if (talk.on) { try { rec.start(); return; } catch { talk.on = false; } }
+    await talk.saving;
+    if (talk.error) toast(talk.error); else if (!talk.failed) toast(talk.text ? '感想を残しました' : '聞き取れませんでした。マイクを確かめてください');
+    const lost = talk.failed ? talk.text : '';
+    if (location.hash === `#/write/${talk.game}`) { await refresh().catch(() => {}); if (lost && $('#memo-text')) { $('#memo-text').value = lost; $('#memo-text').closest('details').open = true; } }
+  };
+  rec.start(); show();
+  const b = $('.talk'); b.textContent = '止める'; b.classList.add('on');
+}
+function talkStop() { if (talk.on) { talk.on = false; talk.rec.stop(); } }
+
+async function copy(text, html) {
+  try {
+    if (html) await navigator.clipboard.write([new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }), 'text/html': new Blob([html], { type: 'text/html' }) })]);
+    else await navigator.clipboard.writeText(text);
+  } catch {
+    // http で開いたスマホなど、新しい方法が使えないとき
+    const t = Object.assign(document.createElement('textarea'), { value: text }); document.body.append(t); t.select();
+    const put = (e) => { e.preventDefault(); e.clipboardData.setData('text/plain', text); if (html) e.clipboardData.setData('text/html', html); };
+    document.addEventListener('copy', put); const ok = document.execCommand('copy'); document.removeEventListener('copy', put); t.remove();
+    if (!ok) throw new Error('コピーできませんでした');
+  }
+}
+const articleNow = () => ({ title: $('#a-title').value, body: $('#a-body').value });
+const pasteForm = () => form('返ってきた記事を貼り付ける', `<label>Claudeの返事をそのまま貼り付けてください<textarea name="text" rows="14" required></textarea></label>${$('#a-body').value.trim() ? '<p class="sub">今の題名と本文は、貼り付けた内容に置き換わります。</p>' : ''}`, async (d) => {
+  const p = parseArticle(d.get('text')); if (!p.body) throw new Error('本文が見つかりませんでした');
+  await flushArticle();
+  await api('PUT', `/games/${write.id}/article`, { title: p.title || $('#a-title').value, body: p.body }); write.check = p.check; toast('記事を取り込みました');
+}, { save: '取り込む' });
+const memoForm = (m) => form('感想を直す', `<label>感想<textarea name="body" rows="10" required>${esc(m.body)}</textarea></label>`, (d) => api('PATCH', `/memos/${m.id}`, { body: d.get('body') }), { danger: { label: 'この感想を削除', confirm: 'もう一度押すと削除', run: () => api('DELETE', `/memos/${m.id}`) } });
+
 function settingsPage() {
   const s = state.settings;
   return `<h1 style="margin-bottom:24px">設定</h1><section class="stack"><h2>表示</h2>
@@ -236,7 +335,7 @@ async function render() {
   const [, page, id] = location.hash.split('/');
   document.querySelectorAll('.top nav a').forEach((a) => a.toggleAttribute('aria-current', a.hash === `#/${page === 'game' ? '' : page === 'played' ? 'found' : page ?? ''}`));
   let html;
-  try { html = page === 'game' ? await gamePage(id) : page === 'stats' ? await statsPage() : page === 'played' ? await playedPage() : page === 'next' ? await nextPage() : page === 'found' ? await foundPage() : page === 'settings' ? settingsPage() : library(); }
+  try { html = page === 'game' ? await gamePage(id) : page === 'write' ? (id ? await writePage(id) : writeList()) : page === 'stats' ? await statsPage() : page === 'played' ? await playedPage() : page === 'next' ? await nextPage() : page === 'found' ? await foundPage() : page === 'settings' ? settingsPage() : library(); }
   catch (e) { html = `<p class="err">${esc(e.message)}</p>`; }
   if (no !== renderNo) return;
   const scroll = $('.chart')?.scrollLeft;
@@ -260,9 +359,10 @@ setInterval(async () => {
   const sig = () => JSON.stringify([state.running.map((s) => s.id), state.watcher, state.scan, state.games.map((g) => [g.status, g.progress?.savedAt])]);
   const before = sig();
   try { await load(); } catch { return; }
-  if (sig() !== before && !$('#dlg').open && !tap.picked.size && document.activeElement?.id !== 'q' && !ui.picking) render(); else nowBar();
+  if (sig() !== before && !$('#dlg').open && !tap.picked.size && !document.activeElement?.matches('input, textarea, select') && !$('#memo-text')?.value && !talk.on && !ui.picking) render(); else nowBar();
 }, 3000);
-addEventListener('hashchange', () => { scrollTo(0, 0); render(); });
+addEventListener('hashchange', () => { talkStop(); scrollTo(0, 0); render(); });
+addEventListener('beforeunload', (e) => { if (dirty || talk.on) e.preventDefault(); });
 
 /* ---------- ダイアログ ---------- */
 const dlg = $('#dlg');
@@ -387,6 +487,13 @@ const actions = {
   tap: (b) => { const id = b.dataset.v; if (!tap.picked.delete(id)) tap.picked.set(id, 1); b.classList.toggle('picked'); b.setAttribute('aria-pressed', tap.picked.has(id)); $('.tapbar').hidden = !tap.picked.size; $('.tapbar').innerHTML = tapBar(); },
   'tap-add': async (b) => { const { count } = await api('POST', '/played', { ids: [...tap.picked.keys()], status: b.dataset.v }); tap.picked.clear(); toast(`${count}本の登録を始めました。表紙などを取りながら進めます`); await refresh(); },
   relink: (b, g) => linkDialog(g),
+  talk: () => { if (talk.on) talkStop(); else talkStart(); },
+  'memo-add': async () => { const t = $('#memo-text'); await api('POST', `/games/${write.id}/memos`, { body: t.value, route_id: Number($('#memo-route')?.value.trim()) || null }); t.value = ''; await refresh(); toast('感想を残しました'); },
+  'memo-edit': (b) => memoForm(write.memos.find((m) => m.id === Number(b.dataset.id))),
+  ask: async (b, g) => { await copy(buildPrompt(g, write.memos, write)); window.open('https://claude.ai/new', '_blank', 'noopener'); toast('コピーしました。開いた画面に貼り付けて送ってください'); },
+  'paste-article': () => pasteForm(),
+  'copy-title': async () => { const { title } = articleNow(); if (!title.trim()) return toast('題名がまだありません'); await copy(title.trim()); toast('題名をコピーしました'); },
+  'copy-body': async () => { const { body } = articleNow(); if (!body.trim()) return toast('本文がまだありません'); await copy(body, toHtml(body)); toast('本文をコピーしました。noteの本文欄に貼り付けてください'); },
   pick: () => { ui.picking = !ui.picking; ui.picked.clear(); render(); },
   bulk: async (b) => { if (!ui.picked.size) return toast('変更する作品を選んでください'); await api('POST', '/games/bulk', { ids: [...ui.picked], status: b.dataset.v }); toast(`${ui.picked.size}本を${STATUS[b.dataset.v]}にしました`); ui.picking = false; ui.picked.clear(); await refresh(); },
   add: addDialog,
@@ -413,11 +520,17 @@ document.addEventListener('submit', async (e) => {
   if (!('tapsearch' in e.target.dataset)) return;
   e.preventDefault(); Object.assign(tap, { q: e.target.q.value.trim(), by: '', page: 1 }); await tapLoad(); await render();
 });
-document.addEventListener('input', (e) => { if (e.target.id === 'q') { ui.q = e.target.value; $('#shelf').innerHTML = shelf(); } });
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'a-title') editArticle({ title: e.target.value });
+  if (e.target.id === 'a-body') { editArticle({ body: e.target.value }); $('#preview').innerHTML = toHtml(e.target.value); }
+  if (e.target.id === 'q') { ui.q = e.target.value; $('#shelf').innerHTML = shelf(); } });
 document.addEventListener('change', async (e) => {
   const t = e.target;
   try {
-    if (t.id === 'size') { ui.size = t.value; ui.more = false; render(); }
+    if (t.id === 'w-spoiler') write.spoiler = t.checked;
+    else if (t.id === 'w-length') write.length = t.value;
+    else if (t.id === 'a-url') { await api('PUT', `/games/${write.id}/article`, { url: t.value }); await load(); toast('URLを保存しました'); }
+    else if (t.id === 'size') { ui.size = t.value; ui.more = false; render(); }
     else if (t.id === 'sort') { ui.sort = t.value; $('#shelf').innerHTML = shelf(); }
     else if (t.id === 'year') { ui.year = Number(t.value); render(); }
     else if (t.dataset.setting) { await api('PATCH', '/settings', { [t.dataset.setting]: t.checked }); await load(); }
