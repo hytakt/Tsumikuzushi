@@ -326,3 +326,13 @@ test('保存先をゲームの設定から見つける', async () => {
   writeFileSync(join(dir, 'reg.ini'), '#REGNAME = "key\\\\作品"');
   assert.ok((await saveDirs(dir)).some((d) => d.endsWith(join('OneDrive', 'ドキュメント', 'key', '作品', 'savedata'))));
 });
+
+test('セーブがある作品は一度だけ積みから外す', () => {
+  const s = openStore(':memory:'), g = s.createGame({ title: 'A' });
+  const p = { savedAt: '2020-01-01T00:00:00.000Z', percent: 3, done: [], started: [], complete: false };
+  s.applyProgress(g, p);
+  assert.equal(one(s, g).status, 'paused');
+  s.updateGame(g, { status: 'backlog' });
+  s.applyProgress(g, p);
+  assert.equal(one(s, g).status, 'backlog');
+});

@@ -213,6 +213,8 @@ export function openStore(file) {
         const on = old ? localDate(new Date(p.savedAt)) : null; // 初回は、いつクリアしたか分からない
         const once = (key, fn) => { if (!applied.has(key)) { applied.add(key); fn(); } };
         const match = (name) => all('SELECT * FROM routes WHERE game_id = ?', gameId).filter((r) => r.name.includes(name));
+        // セーブがあるなら積みではない
+        if (game.status === 'backlog') once('opened', () => update('games', gameId, { status: Date.now() - new Date(p.savedAt) < 30 * 86400000 ? 'playing' : 'paused' }));
         for (const n of p.started) for (const r of match(n)) once(`s:${n}`, () => { if (r.status === 'todo') update('routes', r.id, { status: 'doing' }); });
         for (const n of p.done) { const hit = match(n); if (hit.length === 1) once(`d:${n}`, () => { if (hit[0].status !== 'done') update('routes', hit[0].id, { status: 'done', cleared_on: on }); }); }
         if (p.complete) once('complete', () => {
