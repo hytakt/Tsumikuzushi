@@ -65,7 +65,7 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
       const have = store.game(id).exe_paths, known = new Set(parseExePaths(have));
       store.updateGame(id, { exe_paths: [have.trim(), ...exes.filter((p) => !known.has(norm(p)))].filter(Boolean).join('\n') });
     } else {
-      const routes = PRESETS[vn.vndb_id] ? [] : routeCandidates(await vndb.characters(vn.vndb_id));
+      const routes = routeCandidates(await vndb.characters(vn.vndb_id));
       id = store.createGame({ title: vn.title, brand: vn.brand, released: vn.released, length_minutes: vn.length_minutes, status: guessStatus(past), exe_paths: exes.join('\n'), routes }, { vndb_id: vn.vndb_id, cover_nsfw: vn.nsfw ? 1 : 0, routes_state: 'auto' });
       applyPresets();
       await saveCover(id, vn);
@@ -76,11 +76,19 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
     return id;
   }
 
+  const byTitle = new Map(Object.values(PRESETS).map((p) => [normalize(p.title), p]));
+  const presetFor = (g) => PRESETS[g.vndb_id] ?? byTitle.get(normalize(g.title));
+  // 仮のルートにだけ案を当てる。確定したものと手を入れたものは、攻略ページへのリンクだけ付ける
   function applyPresets() {
-    for (const g of store.all("SELECT id, vndb_id FROM games WHERE routes_state = 'auto'")) {
-      const p = PRESETS[g.vndb_id];
-      if (p) store.replaceRoutes(g.id, p.routes, { state: 'preset', note: p.note, source: p.source });
+    const applied = store.setting('preset_applied', {});
+    for (const g of store.all('SELECT id, vndb_id, title, routes_state, routes_source FROM games')) {
+      const p = presetFor(g); if (!p) continue;
+      const sig = JSON.stringify(p.routes ?? null);
+      if (p.routes && ['auto', 'preset'].includes(g.routes_state) && (g.routes_state === 'auto' || applied[g.id] !== sig)) {
+        store.replaceRoutes(g.id, p.routes, { state: 'preset', note: p.note, source: p.source }); applied[g.id] = sig;
+      } else if (g.routes_source !== p.source) store.setRoutesSource(g.id, p.source);
     }
+    store.setSetting('preset_applied', applied);
   }
   // 以前の版で入れた仮のルートを、今の選び方で作り直す
   async function refreshAuto() {

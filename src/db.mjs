@@ -198,8 +198,16 @@ export function openStore(file) {
       tx(() => {
         const complete = store.game(gameId).status === 'complete'; // コンプ済みの作品は、増えたルートもクリア扱い
         const old = all('SELECT * FROM routes WHERE game_id = ? ORDER BY position, id', gameId);
+        const used = new Set();
+        const find = (name) => {
+          // 案が名だけのときは、姓名のそろった元の名前を生かす
+          const parts = old.filter((o) => !used.has(o.id) && o.name.split(/[\s・＝]+/).includes(name));
+          const hit = old.find((o) => !used.has(o.id) && o.name === name) ?? (parts.length === 1 ? parts[0] : undefined);
+          if (hit) used.add(hit.id);
+          return hit;
+        };
         const ids = list.map((r, i) => {
-          const hit = old.find((o) => o.name === r.name);
+          const hit = find(r.name);
           if (!hit) return insert('routes', { game_id: gameId, name: r.name, spoiler: r.spoiler ? 1 : 0, position: i, status: complete ? 'done' : 'todo' });
           update('routes', hit.id, { spoiler: r.spoiler ? 1 : 0, position: i });
           return hit.id;
@@ -258,6 +266,7 @@ export function openStore(file) {
       run('INSERT INTO plans VALUES (?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET kind = excluded.kind, position = excluded.position, data = excluded.data', key, kind, n, JSON.stringify(card), new Date().toISOString());
     },
     orderPlans(keys) { tx(() => keys.forEach((k, i) => run('UPDATE plans SET position = ? WHERE key = ?', i, String(k)))); },
+    setRoutesSource(gameId, url) { run('UPDATE games SET routes_source = ? WHERE id = ?', url, gameId); },
     confirmRoutes(ids) { tx(() => { for (const id of ids.map(Number)) { need('games', id, '作品'); run("UPDATE games SET routes_state = 'ok' WHERE id = ?", id); if (store.game(id).status !== 'complete') syncGameStatus(id); } }); },
 
     db, all, get,

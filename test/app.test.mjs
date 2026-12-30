@@ -257,8 +257,9 @@ test('コンプ済みの作品は、ルートを差し替えてもコンプの�
 test('ルート案のデータが壊れていない', async () => {
   const { readFileSync } = await import('node:fs');
   for (const [id, p] of Object.entries(JSON.parse(readFileSync(new URL('../presets/routes.json', import.meta.url), 'utf8')))) {
-    assert.match(id, /^v\d+$/);
-    p.routes.forEach((r, i) => (r.requires ?? []).forEach((d) => assert.ok(d < i, `${p.title}: ${r.name}`)));
+    assert.match(id, /^(v\d+|t:\w+)$/);
+    assert.match(p.source, /^https:/);
+    (p.routes ?? []).forEach((r, i) => (r.requires ?? []).forEach((d) => assert.ok(d < i, `${p.title}: ${r.name}`)));
   }
 });
 
@@ -382,4 +383,12 @@ test('予定：並べ替え、コンプで自動的に外れる、バックア�
   assert.equal(t.plans().length, 3);
   s.updateGame(b, { status: 'complete' });
   assert.deepEqual(s.plans().filter((p) => p.kind === 'queue').map((p) => p.title), ['A']);
+});
+
+test('案の名だけのルートは、元の姓名と進捗を引き継ぐ', () => {
+  const s = openStore(':memory:');
+  const g = s.createGame({ title: 'A', routes: [{ name: '藤林 杏' }, { name: '藤林 椋' }, { name: '岡崎 汐' }] }, { routes_state: 'auto' });
+  s.updateRoute(one(s, g).routes[1].id, { status: 'done' });
+  s.replaceRoutes(g, [{ name: '椋' }, { name: '杏' }, { name: 'AFTER', requires: [0, 1] }], { state: 'preset' });
+  assert.deepEqual(one(s, g).routes.map((r) => [r.name, r.status]), [['藤林 椋', 'done'], ['藤林 杏', 'todo'], ['AFTER', 'todo']]);
 });

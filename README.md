@@ -61,7 +61,7 @@ npm test
 | `src/server.mjs` | HTTP API と静的ファイル |
 | `src/watcher.mjs`, `scripts/watch.ps1` | ゲーム起動の検知 |
 | `src/detect.mjs`, `src/scanner.mjs`, `scripts/scan.ps1` | PC内のゲーム探しと自動登録 |
-| `presets/routes.json` | 攻略情報を調べて作ったルート案（VNDBのIDごと） |
+| `presets/routes.json` | 攻略情報を調べて作ったルート案（VNDBのIDか題名ごと）。ルート名・解放条件と参考ページへのリンクだけを持ち、選択肢などの攻略内容は載せない |
 | `src/saves.mjs`, `presets/progress.json` | セーブデータからの進み具合の読み取り（吉里吉里・Artemis・RealLive・SiglusEngine） |
 | `src/recommend.mjs` | おすすめの計算 |
 | `src/vndb.mjs` | VNDB API |
