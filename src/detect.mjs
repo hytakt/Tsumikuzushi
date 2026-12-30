@@ -29,7 +29,7 @@ async function bySize(exes) {
 }
 
 const TRIAL = /体験版|trial|お試し/i;
-const EDITION = /(ダウンロード|DL|パッケージ|通常|初回限定|初回|限定|豪華限定|豪華|特装|完全生産限定|廉価|普及|DVD|CD|Windows\s*\d*\s*(対応)?|Win\d+(対応)?)\s*版|full\s*voice(d)?\s*(edition|版)?|フルボイス版|\b(ver|version)\.?\s*\d[\d.]*|(を|の)?(起動|プレイ|アンインストール)(する)?$|ショートカット|for windows/gi;
+const EDITION = /(ダウンロード|DL|パッケージ|通常|初回限定|初回|限定|豪華限定|豪華|特装|完全生産限定|廉価|普及|DVD|CD|Windows\s*\d*\s*(対応)?|Win\d+(対応)?)\s*版|full\s*voice(d)?\s*(edition|版)?|フルボイス版|\bremaster(ed)?(\s*\d[\d.]*)?|リマスター版?|(windows\s*)?\d+\s*対応|\b(ver|version)\.?\s*\d[\d.]*|(を|の)?(起動|プレイ|アンインストール)(する)?$|ショートカット|for windows/gi;
 export const cleanTitle = (s) => String(s ?? '').normalize('NFKC').replace(EDITION, ' ').replace(/[\[(【<][\s・\-]*[\])】>]/g, ' ').replace(/\s*-\s*$/, '').replace(/\s+/g, ' ').trim();
 export const normalize = (s) => String(s ?? '').normalize('NFKC').toLowerCase().replace(/[\p{P}\p{S}\s]/gu, '');
 const MEANINGLESS = /kirikiri|吉里吉里|scripting platform|engine|ethornell|application|アプリケーション|^(game|start|main|launcher|bgi|cs2|data|bin|www|play|win|nw|boot|project\d*|readme|マニュアル|マニュアルを読む|games?|download(s)?|desktop)$|^[a-z]+_\d+\w*$/i;

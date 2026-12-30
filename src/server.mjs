@@ -21,7 +21,7 @@ const SETTINGS = { spoiler_guard: true, blur_nsfw: true, auto_scan: true };
 const assets = () => new Map(readdirSync(PUBLIC).map((f) => [f, readFileSync(join(PUBLIC, f))]));
 function buildId() {
   const h = createHash('sha256');
-  for (const d of [PUBLIC, fileURLToPath(new URL('./', import.meta.url)), fileURLToPath(new URL('../scripts/', import.meta.url))])
+  for (const d of [PUBLIC, fileURLToPath(new URL('./', import.meta.url)), fileURLToPath(new URL('../scripts/', import.meta.url)), fileURLToPath(new URL('../presets/', import.meta.url))])
     for (const f of readdirSync(d).sort()) h.update(f).update(readFileSync(join(d, f)));
   return h.digest('hex').slice(0, 12);
 }
@@ -57,6 +57,7 @@ export function createApp({ store, watcher, scanner, vndb, dataDir, lan = false,
     ['PATCH', '/api/settings', ({ body }) => { for (const k of Object.keys(SETTINGS)) if (k in body) store.setSetting(k, Boolean(body[k])); }],
     ['POST', '/api/games', ({ body }) => ({ id: store.createGame(body) })],
     ['POST', '/api/games/bulk', ({ body }) => store.bulkStatus(body.ids ?? [], body.status)],
+    ['POST', '/api/games/confirm-routes', ({ body }) => store.confirmRoutes(body.ids ?? [])],
     ['GET', '/api/found', () => scanner.list()],
     ['POST', '/api/scan', () => { scanner.run(); }],
     ['POST', '/api/found/:id/accept', ({ id, body }) => (body.vndb_id ? scanner.accept(id, body.vndb_id) : scanner.acceptAsIs(id))],

@@ -4,6 +4,13 @@ import { InputError } from './db.mjs';
 
 const VN_FIELDS = 'title, alttitle, titles.lang, titles.title, titles.latin, titles.main, aliases, image.url, image.sexual, released, length_minutes, developers.name, developers.original';
 
+// メインキャラをルートの仮候補にする。女性がいる作品では男性を外す
+export function routeCandidates(chars) {
+  const main = chars.filter((c) => c.role === 'primary');
+  const women = main.some((c) => c.sex === 'f');
+  return main.filter((c) => !(women && c.sex === 'm')).map(({ name, spoiler }) => ({ name, spoiler }));
+}
+
 export function createVndb({ endpoint = process.env.VNDB_ENDPOINT ?? 'https://api.vndb.org/kana', fetch: f = fetch } = {}) {
   async function post(path, body) {
     let res;
@@ -41,12 +48,12 @@ export function createVndb({ endpoint = process.env.VNDB_ENDPOINT ?? 'https://ap
     },
     async characters(id) {
       checkId(id);
-      const r = await post('/character', { filters: ['vn', '=', ['id', '=', id]], fields: 'name, original, vns.id, vns.role, vns.spoiler', results: 100 });
+      const r = await post('/character', { filters: ['vn', '=', ['id', '=', id]], fields: 'name, original, sex, vns.id, vns.role, vns.spoiler', results: 100 });
       const order = { primary: 0, main: 1, side: 2, appears: 3 };
       return r.results.map((c) => {
         const links = c.vns.filter((v) => v.id === id);
         const role = links.map((v) => v.role).sort((a, b) => order[a] - order[b])[0] ?? 'appears';
-        return { name: (c.original || c.name).replace(/\s+/g, ' '), role, spoiler: links.length > 0 && Math.min(...links.map((v) => v.spoiler)) > 0 };
+        return { name: (c.original || c.name).replace(/\s+/g, ' '), role, sex: c.sex?.[0] ?? null, spoiler: links.length > 0 && Math.min(...links.map((v) => v.spoiler)) > 0 };
       }).sort((a, b) => order[a.role] - order[b.role]);
     },
     async saveCover(id, url, dir) {

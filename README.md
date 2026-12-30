@@ -59,6 +59,7 @@ npm test
 | `src/server.mjs` | HTTP API と静的ファイル |
 | `src/watcher.mjs`, `scripts/watch.ps1` | ゲーム起動の検知 |
 | `src/detect.mjs`, `src/scanner.mjs`, `scripts/scan.ps1` | PC内のゲーム探しと自動登録 |
+| `presets/routes.json` | 攻略情報を調べて作ったルート案（VNDBのIDごと） |
 | `src/vndb.mjs` | VNDB API |
 | `src/stats.mjs` | 集計 |
 | `public/` | 画面（ビルドなし） |

@@ -23,7 +23,8 @@ const hours = (sec) => { const m = Math.round(sec / 60); return m < 60 ? `${m}�
 const day = (iso) => new Date(iso).toLocaleDateString('ja-JP');
 const today = () => new Date().toLocaleDateString('sv-SE');
 const game = (id) => state.games.find((g) => g.id === Number(id));
-const rate = (g) => (g.routes.length ? Math.round((g.routes.filter((r) => r.status === 'done').length / g.routes.length) * 100) : null);
+const tentative = (g) => g.routes.length > 0 && g.routes_state !== 'ok';
+const rate = (g) => (g.routes.length && !tentative(g) ? Math.round((g.routes.filter((r) => r.status === 'done').length / g.routes.length) * 100) : null);
 const routeIn = (g, id) => g.routes.find((r) => r.id === id);
 const locked = (g, r) => r.status !== 'done' && r.requires.some((id) => routeIn(g, id)?.status !== 'done');
 const masked = (r) => state.settings.spoiler_guard && r.spoiler && r.status === 'todo' && !ui.revealed.has(r.id);
@@ -74,7 +75,7 @@ function library() {
   <section><h2>本棚</h2><div class="tools"><div class="tabs">${Object.entries({ all: 'すべて', ...STATUS }).map(([k, l]) => `<button data-act="tab" data-v="${k}" aria-pressed="${ui.tab === k}">${l} <span class="num">${count(k)}</span></button>`).join('')}</div>
     <input type="search" id="q" placeholder="タイトル・ブランドで探す" aria-label="タイトル・ブランドで探す" value="${esc(ui.q)}">
     <select id="sort" aria-label="並び順">${options({ recent: '最近遊んだ順', added: '追加した順', purchased: '長く積んでいる順', rate: '達成率が高い順', score: '点数が高い順', title: 'タイトル順' }, ui.sort)}</select><button data-act="pick" aria-pressed="${ui.picking}">${ui.picking ? '選択をやめる' : 'まとめて変更'}</button></div>
-    ${ui.picking ? `<div class="pickbar row"><span class="num" id="picked">${ui.picked.size}本を選択中</span>${Object.entries(STATUS).map(([k, l]) => `<button data-act="bulk" data-v="${k}">${l}にする</button>`).join('')}<span class="sub">コンプにすると全ルートがクリアになります。日付は空のままです。</span></div>` : ''}
+    ${ui.picking ? `<div class="pickbar row"><span class="num" id="picked">${ui.picked.size}本を選択中</span>${Object.entries(STATUS).map(([k, l]) => `<button data-act="bulk" data-v="${k}">${l}にする</button>`).join('')}<button data-act="confirm-picked">ルートを確定</button><span class="sub">コンプにすると全ルートがクリアになります。日付は空のままです。</span></div>` : ''}
     <div id="shelf">${shelf()}</div></section>`;
 }
 function shelf() {
@@ -86,7 +87,7 @@ function shelf() {
   };
   const list = state.games.filter((g) => (ui.tab === 'all' || g.status === ui.tab) && (!q || `${g.title}\n${g.brand}`.toLowerCase().includes(q))).sort(sorts[ui.sort]);
   if (!list.length) return '<p class="empty">条件に合う作品はありません。</p>';
-  return `<div class="grid">${list.map((g) => `<a class="game ${ui.picked.has(g.id) ? 'picked' : ''}" data-pick="${g.id}" href="#/game/${g.id}">${cover(g)}${bar(g)}<b>${esc(g.title)}</b><span class="sub">${esc(g.brand)}</span><span class="sub num">${[rate(g) === null ? '' : `${g.routes.filter((r) => r.status === 'done').length}/${g.routes.length}ルート`, g.total_seconds ? hours(g.total_seconds) : '', g.score === null ? '' : `${g.score}点`].filter(Boolean).join('・')}</span></a>`).join('')}</div>`;
+  return `<div class="grid">${list.map((g) => `<a class="game ${ui.picked.has(g.id) ? 'picked' : ''}" data-pick="${g.id}" href="#/game/${g.id}">${cover(g)}${bar(g)}<b>${esc(g.title)}</b><span class="sub">${esc(g.brand)}</span><span class="sub num">${[tentative(g) ? `仮 ${g.routes.length}ルート` : rate(g) === null ? '' : `${g.routes.filter((r) => r.status === 'done').length}/${g.routes.length}ルート`, g.total_seconds ? hours(g.total_seconds) : '', g.score === null ? '' : `${g.score}点`].filter(Boolean).join('・')}</span></a>`).join('')}</div>`;
 }
 
 /* ---------- 作品 ---------- */
@@ -121,7 +122,8 @@ async function gamePage(id) {
         <button data-act="edit">作品を編集</button></div>
       <dl class="facts num">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></div></section>
     <section><div class="row between"><h2>再開メモ</h2><button class="text" data-act="note">メモを書く</button></div>${message(g)}</section>
-    <section><div class="row between"><h2>ルート${rate(g) === null ? '' : ` <span class="num">達成率 ${rate(g)}%</span>`}</h2><button data-act="route-add">ルートを追加</button></div>
+    <section><div class="row between"><h2>ルート${tentative(g) ? ' <span class="badge">仮</span>' : rate(g) === null ? '' : ` <span class="num">達成率 ${rate(g)}%</span>`}</h2><button data-act="route-add">ルートを追加</button></div>
+      ${tentative(g) ? `<div class="pickbar row between" style="margin:10px 0 0"><span>${{ preset: `攻略情報から作った案です。合っていれば確定してください。<a href="${esc(g.routes_source)}" target="_blank" rel="noreferrer">参考にしたページ（ネタバレあり）</a>`, auto: 'VNDBのメインキャラを並べただけの仮です。攻略できないキャラや、足りないルートがあるかもしれません。', edited: '手を入れた仮のルートです。合っていれば確定してください。' }[g.routes_state]} 確定するまで達成率には数えません。</span><button class="primary" data-act="confirm">これで確定</button></div>` : ''}
       ${g.order_note ? `<p class="prose" style="margin-top:8px"><span class="sub">攻略順メモ</span><br>${esc(g.order_note)}</p>` : ''}
       ${g.routes.length ? `<div class="chart" tabindex="0" aria-label="ルート図"><div class="flow"><svg aria-hidden="true"></svg>${columns(g).map((c) => `<div class="col">${c.map((r) => routeCard(g, r)).join('')}</div>`).join('')}</div></div>` : '<p class="empty">ルートを追加すると、ここに攻略の流れと達成率が出ます。</p>'}</section>
     ${g.review ? `<section><h2>感想</h2><p class="prose" style="margin-top:8px">${esc(g.review)}</p></section>` : ''}
@@ -263,7 +265,7 @@ async function importForm(h, button) {
   let chars = [], failed = '';
   try { chars = await api('GET', `/vndb/characters?id=${h.vndb_id}`); } catch (e) { failed = e.message; }
   const hide = (c) => c.spoiler && state.settings.spoiler_guard;
-  form(esc(h.title), `${purchaseFields({})}<fieldset><legend>ルートにするキャラクター</legend>${failed ? `<p class="err">${esc(failed)}</p>` : ''}${chars.length ? chars.map((c, i) => `<label class="check"><input type="checkbox" name="char" value="${i}" ${c.role === 'primary' ? 'checked' : ''}><span>${hide(c) ? '？？？（ネタバレ）' : esc(c.name)} <span class="sub">${ROLE[c.role]}</span></span></label>`).join('') : '<p class="sub">キャラクター情報がありません。</p>'}<p class="sub">攻略対象かどうかまではVNDBに載っていないので、不要なものは外してください。</p></fieldset>
+  form(esc(h.title), `${purchaseFields({})}<fieldset><legend>ルートにするキャラクター</legend>${failed ? `<p class="err">${esc(failed)}</p>` : ''}${chars.length ? chars.map((c, i) => `<label class="check"><input type="checkbox" name="char" value="${i}" ${c.role === 'primary' && c.sex !== 'm' ? 'checked' : ''}><span>${hide(c) ? '？？？（ネタバレ）' : esc(c.name)} <span class="sub">${ROLE[c.role]}</span></span></label>`).join('') : '<p class="sub">キャラクター情報がありません。</p>'}<p class="sub">攻略対象かどうかまではVNDBに載っていないので、不要なものは外してください。</p></fieldset>
     <label>そのほかのルート（1行に1つ。共通、TRUEなど）<textarea name="extra"></textarea></label>`, async (d) => {
     const { char, extra, ...v } = Object.fromEntries(d);
     const routes = [...d.getAll('char').map((i) => ({ name: chars[i].name, spoiler: chars[i].spoiler })), ...extra.split('\n').map((n) => n.trim()).filter(Boolean).map((name) => ({ name }))];
@@ -301,6 +303,8 @@ const noteForm = (g) => form('再開メモ', `<label>次に再開するときの
 /* ---------- 操作 ---------- */
 const foundCall = async (b, path, body) => { b.closest('.found').querySelectorAll('button').forEach((x) => { x.disabled = true; }); try { return await api('POST', `/found/${b.dataset.id}/${path}`, body ?? {}); } finally { await refresh(); } };
 const actions = {
+  confirm: async (b, g) => { await api('POST', '/games/confirm-routes', { ids: [g.id] }); await refresh(); toast('ルートを確定しました'); },
+  'confirm-picked': async () => { if (!ui.picked.size) return toast('確定する作品を選んでください'); await api('POST', '/games/confirm-routes', { ids: [...ui.picked] }); toast(`${ui.picked.size}本のルートを確定しました`); ui.picking = false; ui.picked.clear(); await refresh(); },
   scan: async () => { await api('POST', '/scan', {}); await refresh(); },
   'found-accept': async (b) => { await foundCall(b, 'accept', { vndb_id: b.dataset.v }); toast('登録しました'); },
   'found-asis': async (b) => { await foundCall(b, 'accept'); toast('登録しました'); },

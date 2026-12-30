@@ -1,12 +1,15 @@
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { InputError } from './db.mjs';
 import { detect, findGames, normalize, usefulNames } from './detect.mjs';
+import { routeCandidates } from './vndb.mjs';
 import { parseExePaths } from './watcher.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../scripts/scan.ps1', import.meta.url));
 const DAY = 86400000;
+const PRESETS = JSON.parse(readFileSync(new URL('../presets/routes.json', import.meta.url), 'utf8'));
 
 function powershell(args, input = '') {
   return new Promise((resolve, reject) => {
@@ -27,7 +30,8 @@ export const windowsProbe = {
 // 起動履歴から状態を推定する。クリア済みかどうかは分からない
 export const guessStatus = (past, now = Date.now()) => (!past?.runs && !past?.last ? 'backlog' : past.last && now - new Date(past.last) < 30 * DAY ? 'playing' : 'paused');
 
-export const isSame = (name, vn) => { const n = normalize(name); return vn.names.some((t) => normalize(t) === n); };
+// 「題名 -副題-」は題名だけでも同じ作品とみなす
+export const isSame = (name, vn) => { const n = normalize(name); return vn.names.some((t) => normalize(t) === n || normalize(t.split(/\s+[-－—~～〜]/)[0]) === n); };
 
 export function createScanner({ store, vndb, saveCover, probe = windowsProbe, platform = process.platform, wait = 1500 }) {
   const status = { phase: platform === 'win32' ? 'idle' : 'unsupported', done: 0, total: 0, added: 0, error: null };
@@ -55,14 +59,32 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
       const have = store.game(id).exe_paths, known = new Set(parseExePaths(have));
       store.updateGame(id, { exe_paths: [have.trim(), ...exes.filter((p) => !known.has(norm(p)))].filter(Boolean).join('\n') });
     } else {
-      const routes = (await vndb.characters(vn.vndb_id)).filter((c) => c.role === 'primary').map(({ name, spoiler }) => ({ name, spoiler }));
-      id = store.createGame({ title: vn.title, brand: vn.brand, released: vn.released, length_minutes: vn.length_minutes, status: guessStatus(past), exe_paths: exes.join('\n'), routes }, { vndb_id: vn.vndb_id, cover_nsfw: vn.nsfw ? 1 : 0 });
+      const routes = PRESETS[vn.vndb_id] ? [] : routeCandidates(await vndb.characters(vn.vndb_id));
+      id = store.createGame({ title: vn.title, brand: vn.brand, released: vn.released, length_minutes: vn.length_minutes, status: guessStatus(past), exe_paths: exes.join('\n'), routes }, { vndb_id: vn.vndb_id, cover_nsfw: vn.nsfw ? 1 : 0, routes_state: 'auto' });
+      applyPresets();
       await saveCover(id, vn);
       status.added++;
     }
     store.setPast(id, past);
     store.markFound(row.dir, 'added', id);
     return id;
+  }
+
+  function applyPresets() {
+    for (const g of store.all("SELECT id, vndb_id FROM games WHERE routes_state = 'auto'")) {
+      const p = PRESETS[g.vndb_id];
+      if (p) store.replaceRoutes(g.id, p.routes, { state: 'preset', note: p.note, source: p.source });
+    }
+  }
+  // 以前の版で入れた仮のルートを、今の選び方で作り直す
+  async function refreshAuto() {
+    if (store.setting('routes_rule') === 2) return;
+    for (const g of store.all("SELECT id, vndb_id FROM games WHERE routes_state = 'auto' AND vndb_id IS NOT NULL")) {
+      const list = routeCandidates(await vndb.characters(g.vndb_id));
+      if (list.length && store.game(g.id).routes_state === 'auto') store.replaceRoutes(g.id, list, { state: 'auto' });
+      await sleep();
+    }
+    store.setSetting('routes_rule', 2);
   }
 
   async function identify(dir) {
@@ -95,6 +117,7 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
       Object.assign(status, { phase: 'matching', total: dirs.length });
       for (const d of dirs) { await enqueue(() => identify(d)); status.done++; }
       store.setSetting('last_scan', new Date().toISOString());
+      store.setSetting('match_rule', 2);
     } catch (e) {
       if (!(e instanceof InputError)) console.error('ゲームの検索エラー:', e);
       status.error = e.message;
@@ -132,8 +155,10 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
     lookup: (id) => enqueue(async () => { const r = need(id); await identify(r.dir); return { added: store.get('SELECT state FROM found_games WHERE rowid = ?', id).state === 'added' }; }),
     ignore: (id) => store.markFound(need(id).dir, 'ignored', null),
     start() {
+      applyPresets();
       if (status.phase === 'unsupported') return;
-      const due = () => { const last = store.setting('last_scan'); if (store.setting('auto_scan', true) && (!last || Date.now() - new Date(last) > DAY)) run(); };
+      enqueue(refreshAuto).catch((e) => console.error('ルートの更新エラー:', e.message));
+      const due = () => { const last = store.setting('last_scan'); if (store.setting('auto_scan', true) && (!last || Date.now() - new Date(last) > DAY || store.setting('match_rule') !== 2)) run(); };
       due(); timer = setInterval(due, 3600000); timer.unref();
     },
     stop: () => clearInterval(timer),

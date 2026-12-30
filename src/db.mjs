@@ -128,6 +128,9 @@ export function openStore(file) {
   // 1.0 からの移行：このアプリを使う前のプレイ時間
   if (!db.prepare('PRAGMA table_info(games)').all().some((c) => c.name === 'past_seconds'))
     db.exec('ALTER TABLE games ADD COLUMN past_seconds INTEGER NOT NULL DEFAULT 0; ALTER TABLE games ADD COLUMN past_last TEXT;');
+  // routes_state: auto=VNDBのキャラから作った仮 / preset=調べた案 / edited=手を入れた仮 / ok=確定
+  if (!db.prepare('PRAGMA table_info(games)').all().some((c) => c.name === 'routes_state'))
+    db.exec("ALTER TABLE games ADD COLUMN routes_state TEXT NOT NULL DEFAULT 'ok'; ALTER TABLE games ADD COLUMN routes_source TEXT; UPDATE games SET routes_state = 'auto' WHERE vndb_id IS NOT NULL AND id IN (SELECT game_id FROM found_games WHERE state = 'added');");
 
   const all = (sql, ...p) => db.prepare(sql).all(...p);
   const get = (sql, ...p) => db.prepare(sql).get(...p);
@@ -155,7 +158,9 @@ export function openStore(file) {
     const game = need('games', gameId, '作品');
     const routes = all('SELECT status FROM routes WHERE game_id = ?', gameId);
     if (!routes.length) return;
-    const allDone = routes.every((r) => r.status === 'done');
+    // 仮のルートが全部終わっても、まだコンプとは決めない
+    const allDone = game.routes_state === 'ok' && routes.every((r) => r.status === 'done');
+    if (game.routes_state !== 'ok' && game.status === 'complete') return;
     if (allDone && game.status !== 'complete') update('games', gameId, { status: 'complete', completed_on: localDate() });
     else if (!allDone && game.status === 'complete') update('games', gameId, { status: 'playing', completed_on: null });
     else if (!allDone && game.status !== 'playing' && routes.some((r) => r.status === 'doing')) update('games', gameId, { status: 'playing' });
@@ -174,7 +179,32 @@ export function openStore(file) {
     if (loop) throw new InputError('解放条件が循環しています（お互いをクリアしないと進めません）');
   }
 
+  const markEdited = (gameId) => run("UPDATE games SET routes_state = 'edited' WHERE id = ? AND routes_state IN ('auto', 'preset')", gameId);
+
   const store = {
+    // 仮のルートを差し替える。同じ名前のルートの進捗と、手を入れたルートは残す
+    replaceRoutes(gameId, list, { state, note = '', source = null }) {
+      tx(() => {
+        const complete = store.game(gameId).status === 'complete'; // コンプ済みの作品は、増えたルートもクリア扱い
+        const old = all('SELECT * FROM routes WHERE game_id = ? ORDER BY position, id', gameId);
+        const ids = list.map((r, i) => {
+          const hit = old.find((o) => o.name === r.name);
+          if (!hit) return insert('routes', { game_id: gameId, name: r.name, spoiler: r.spoiler ? 1 : 0, position: i, status: complete ? 'done' : 'todo' });
+          update('routes', hit.id, { spoiler: r.spoiler ? 1 : 0, position: i });
+          return hit.id;
+        });
+        old.filter((o) => !ids.includes(o.id)).forEach((o, i) => {
+          if ((complete || o.status === 'todo') && !o.note && !o.review && o.score === null) run('DELETE FROM routes WHERE id = ?', o.id);
+          else update('routes', o.id, { position: list.length + i });
+        });
+        for (const id of ids) run('DELETE FROM route_dependencies WHERE route_id = ?', id);
+        list.forEach((r, i) => { for (const d of r.requires ?? []) insert('route_dependencies', { route_id: ids[i], requires_id: ids[d] }); });
+        update('games', gameId, { routes_state: state, routes_source: source });
+        if (note) run("UPDATE games SET order_note = ? WHERE id = ? AND order_note = ''", note, gameId);
+      });
+    },
+    confirmRoutes(ids) { tx(() => { for (const id of ids.map(Number)) { need('games', id, '作品'); run("UPDATE games SET routes_state = 'ok' WHERE id = ?", id); if (store.game(id).status !== 'complete') syncGameStatus(id); } }); },
+
     db, all, get,
     close: () => db.close(),
 
@@ -234,6 +264,7 @@ export function openStore(file) {
         if (row.status === 'done' && !row.cleared_on) row.cleared_on = localDate();
         const id = insert('routes', { ...row, game_id: gameId, position: n });
         if (input.requires) setRequires(need('routes', id, 'ルート'), input.requires);
+        markEdited(gameId);
         syncGameStatus(gameId);
         return id;
       });
@@ -246,10 +277,11 @@ export function openStore(file) {
       tx(() => {
         update('routes', id, row);
         if (input.requires) setRequires(before, input.requires);
+        if (input.requires || (row.name && row.name !== before.name)) markEdited(before.game_id);
         if (row.status && row.status !== before.status) syncGameStatus(before.game_id);
       });
     },
-    deleteRoute(id) { need('routes', id, 'ルート'); run('DELETE FROM routes WHERE id = ?', id); },
+    deleteRoute(id) { markEdited(need('routes', id, 'ルート').game_id); run('DELETE FROM routes WHERE id = ?', id); },
     orderRoutes(gameId, ids) {
       tx(() => ids.forEach((id, i) => run('UPDATE routes SET position = ? WHERE id = ? AND game_id = ?', i, id, gameId)));
     },

@@ -1,0 +1,20 @@
+{
+  "v47937": { "title": "anemoi", "source": "https://seiya-saiga.com/game/key/anemoi.html", "note": "メインの5人は順不同ですが、朱比華は最後が推奨です。ほかにサブキャラのENDが5つあります。",
+    "routes": [{ "name": "総羽 愛乃" }, { "name": "淡雪 陽彩" }, { "name": "白渡 小詠" }, { "name": "速川 六花" },
+      { "name": "辻倉 朱比華", "requires": [0, 1, 2, 3] }, { "name": "エタニクル", "spoiler": true, "requires": [4] }, { "name": "anemoi", "spoiler": true, "requires": [5] }] },
+  "v47175": { "title": "セレクトオブリージュ", "source": "https://seiya-saiga.com/game/madosoft/selectoblige.html", "note": "",
+    "routes": [{ "name": "一色 奏命" }, { "name": "蓼科 イウヴァリー マクブライド" }, { "name": "夜刀 くくる" }, { "name": "トウリ" }] },
+  "v31055": { "title": "ヘンタイ・プリズン", "source": "https://seiya-saiga.com/game/qruppo/hentaiprison.html", "note": "各ENDのあと、SCENARIOS画面に続きやアフターが追加されます。グランドルートには無料の追加パッチが必要です。",
+    "routes": [{ "name": "千咲都" }, { "name": "波多江 妙花" }, { "name": "紅林 ノア" }, { "name": "グランドルート", "requires": [0, 1, 2] }, { "name": "山岸 姫瑠", "spoiler": true, "requires": [3] }] },
+  "v13774": { "title": "Angel Beats! -1st beat-", "source": "https://www.gamersky.com/handbook/201506/614564.shtml", "note": "このほかにBAD ENDなどの分岐が多数あります。",
+    "routes": [{ "name": "岩沢 雅美" }, { "name": "松下 護騨" }, { "name": "芳岡 ユイ" }, { "name": "共通ルート TRUE END" }] },
+  "v20498": { "title": "もののあはれは彩の頃。", "source": "https://jiten.moe/decks/media/104/detail", "note": "",
+    "routes": [{ "name": "クレア・コートニー・クレア" }, { "name": "野々宮 京楓" }, { "name": "鬼無水 みさき" }, { "name": "琥珀" }] },
+  "v27448": { "title": "ATRI -My Dear Moments-", "source": "https://steamah.com/atri-my-dear-moments-complete-walkthrough-true-ending/", "note": "HAPPYとBADの両方を見ると、タイトル画面にTRUE ENDが出ます。",
+    "routes": [{ "name": "HAPPY END" }, { "name": "BAD END" }, { "name": "TRUE END", "requires": [0, 1] }] },
+  "v29443": { "title": "終のステラ", "source": "https://kamigame.jp/game/93101/", "note": "", "routes": [{ "name": "本編" }] },
+  "v19829": { "title": "9-nine-ここのつここのかここのいろ", "source": "https://store.steampowered.com/app/1424660", "note": "シリーズ1作目。1作ごとに1人のヒロインを描きます。", "routes": [{ "name": "九條 都" }] },
+  "v21668": { "title": "9-nine-そらいろそらうたそらのおと", "source": "https://store.steampowered.com/app/1424660", "note": "シリーズ2作目。", "routes": [{ "name": "新海 天" }] },
+  "v23740": { "title": "9-nine-はるいろはるこいはるのかぜ", "source": "https://store.steampowered.com/app/1424660", "note": "シリーズ3作目。", "routes": [{ "name": "香坂 春風" }] },
+  "v26523": { "title": "9-nine-ゆきいろゆきはなゆきのあと", "source": "https://store.steampowered.com/app/1424660", "note": "シリーズ4作目。1〜3作目のクリアが前提の話です。", "routes": [{ "name": "結城 希亜" }] }
+}

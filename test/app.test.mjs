@@ -114,7 +114,7 @@ test('HTTP：取り込み・書き出し・読み込み・外部からの操作�
   };
 
   const [, chars] = await api('GET', '/api/vndb/characters?id=v1');
-  assert.deepEqual(chars[0], { name: 'ヒロイン', role: 'primary', spoiler: true });
+  assert.deepEqual(chars[0], { name: 'ヒロイン', role: 'primary', sex: null, spoiler: true });
   const [st, { id }] = await api('POST', '/api/vndb/import', { vndb_id: 'v1', routes: [{ name: 'ヒロイン', spoiler: true }] });
   assert.equal(st, 200);
   const g = one(store, id);
@@ -224,4 +224,48 @@ test('Windowsで実際にPCの情報を集められる', { skip: process.platfor
   await findGames(raw, { limit: 3000 });
   const [v] = await windowsProbe.versions([process.execPath]);
   assert.match(v.product, /Node/);
+});
+
+test('仮のルート：男性を外し、進捗を残して差し替え、確定するまでコンプにしない', async () => {
+  const { routeCandidates } = await import('../src/vndb.mjs');
+  const c = (name, sex, role = 'primary') => ({ name, sex, role, spoiler: false });
+  assert.deepEqual(routeCandidates([c('a', 'f'), c('b', 'm'), c('c', null), c('d', 'f', 'side')]).map((r) => r.name), ['a', 'c']);
+  assert.deepEqual(routeCandidates([c('b', 'm')]).map((r) => r.name), ['b']);
+  const s = openStore(':memory:');
+  const g = s.createGame({ title: 'A', routes: [{ name: '残す' }, { name: '消す' }, { name: '触った' }] }, { routes_state: 'auto' });
+  const [keep, , touched] = one(s, g).routes;
+  s.updateRoute(keep.id, { status: 'done' }); s.updateRoute(touched.id, { note: 'メモ' });
+  s.replaceRoutes(g, [{ name: '新規' }, { name: '残す' }, { name: 'TRUE', spoiler: true, requires: [0, 1] }], { state: 'preset', note: '順番' });
+  const r = one(s, g).routes;
+  assert.deepEqual(r.map((x) => [x.name, x.status]), [['新規', 'todo'], ['残す', 'done'], ['TRUE', 'todo'], ['触った', 'todo']]);
+  assert.equal(r[2].requires.length, 2);
+  for (const x of r) s.updateRoute(x.id, { status: 'done' });
+  assert.notEqual(one(s, g).status, 'complete');
+  s.confirmRoutes([g]);
+  assert.equal(one(s, g).status, 'complete');
+});
+
+test('コンプ済みの作品は、ルートを差し替えてもコンプのまま', () => {
+  const s = openStore(':memory:');
+  const g = s.createGame({ title: 'A', routes: [{ name: 'x' }, { name: '余分' }] }, { routes_state: 'auto' });
+  s.bulkStatus([g], 'complete');
+  s.replaceRoutes(g, [{ name: 'x' }, { name: 'TRUE' }], { state: 'preset' });
+  s.confirmRoutes([g]);
+  assert.deepEqual([one(s, g).status, one(s, g).routes.map((r) => r.name + r.status)], ['complete', ['xdone', 'TRUEdone']]);
+});
+
+test('ルート案のデータが壊れていない', async () => {
+  const { readFileSync } = await import('node:fs');
+  for (const [id, p] of Object.entries(JSON.parse(readFileSync(new URL('../presets/routes.json', import.meta.url), 'utf8')))) {
+    assert.match(id, /^v\d+$/);
+    p.routes.forEach((r, i) => (r.requires ?? []).forEach((d) => assert.ok(d < i, `${p.title}: ${r.name}`)));
+  }
+});
+
+test('版表記や副題の違いを同じ作品とみなし、続編は区別する', async () => {
+  const { isSame } = await import('../src/scanner.mjs');
+  assert.equal(cleanTitle('星降る丘Remaster 3.0.0'), '星降る丘');
+  assert.equal(cleanTitle('星降る丘 10対応DL版'), '星降る丘');
+  assert.ok(isSame('星降る丘', { names: ['星降る丘 -What is star-'] }));
+  assert.ok(!isSame('星降る丘', { names: ['星降る丘2 -Next-'] }));
 });
