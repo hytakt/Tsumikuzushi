@@ -14,15 +14,21 @@ jobs:
         with:
           node-version: 22
       - run: npm test
-      - name: setup.bat starts the app
+      - name: setup.bat starts the app, and start.bat replaces an older version
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $p = Start-Process cmd.exe -ArgumentList '/c setup.bat' -PassThru
-          $ok = $false
-          foreach ($i in 1..30) {
-            Start-Sleep 1
-            try { $s = Invoke-RestMethod http://127.0.0.1:4649/api/state; if ($s.watcher -eq 'ok') { $ok = $true; break } } catch {}
+          function Wait-App([scriptblock]$Test) {
+            foreach ($i in 1..40) {
+              Start-Sleep 1
+              try { $s = Invoke-RestMethod http://127.0.0.1:4649/api/state; if (& $Test $s) { return $s } } catch {}
+            }
+            throw 'The app did not reach the expected state'
           }
-          taskkill /T /F /PID $p.Id
-          if (-not $ok) { throw 'The app or its process watcher did not start' }
+          Start-Process cmd.exe -ArgumentList '/c setup.bat'
+          $old = Wait-App { param($s) $s.watcher -eq 'ok' }
+          Add-Content public/app.js '// changed'
+          Start-Process cmd.exe -ArgumentList '/c start.bat'
+          $new = Wait-App { param($s) $s.build -ne $old.build -and $s.watcher -eq 'ok' }
+          "replaced $($old.build) with $($new.build)"
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stop-old.ps1 -Port 4649
