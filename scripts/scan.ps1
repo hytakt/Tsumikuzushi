@@ -52,12 +52,20 @@ $history = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Expl
   }
 })
 
+# Friendly names and paths of programs that were run before, even if they are gone now.
+$k = Get-Item 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache'
+$mui = @(foreach ($n in $k.GetValueNames()) { if ($n -like '*.exe.FriendlyAppName') { [pscustomobject]@{ path = $n -replace '\.FriendlyAppName$', ''; name = [string]$k.GetValue($n) } } })
+$k = Get-Item 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store'
+$compat = @(foreach ($n in $k.GetValueNames()) { if ($n -like '*.exe') { $n } })
+
 $cnf = Join-Path $env:APPDATA 'dmmgameplayer5\dmmgame.cnf'
 $dmm = $null
 if (Test-Path -LiteralPath $cnf) { $dmm = [IO.File]::ReadAllText($cnf, $utf8) }
 
 $result = [pscustomobject]@{
-  shortcuts = $shortcuts; uninstall = $uninstall; history = $history; dmm = $dmm
+  shortcuts = $shortcuts; uninstall = $uninstall; history = $history; mui = $mui; compat = $compat
+  saveBases = @([Environment]::GetFolderPath('MyDocuments'), $env:APPDATA, (Join-Path $env:USERPROFILE 'Saved Games') | Where-Object { $_ })
+  dmm = $dmm
   drives = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady } | ForEach-Object { $_.RootDirectory.FullName })
   places = @('Desktop', 'MyDocuments' | ForEach-Object { [Environment]::GetFolderPath($_) } | Where-Object { $_ })
   home = $env:USERPROFILE; windows = $env:SystemRoot

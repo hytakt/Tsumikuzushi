@@ -2,7 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { InputError } from './db.mjs';
 
-const VN_FIELDS = 'title, alttitle, titles.lang, titles.title, titles.latin, titles.main, aliases, image.url, image.sexual, released, length_minutes, developers.name, developers.original';
+const VN_FIELDS = 'title, alttitle, titles.lang, titles.title, titles.latin, titles.main, aliases, votecount, image.url, image.sexual, released, length_minutes, developers.name, developers.original';
 
 const anyOf = (list) => (list.length === 1 ? list[0] : ['or', ...list]);
 
@@ -29,7 +29,7 @@ export function createVndb({ endpoint = process.env.VNDB_ENDPOINT ?? 'https://ap
     return {
       vndb_id: v.id, title: ja?.title ?? v.alttitle ?? v.title,
       brand: (v.developers ?? []).map((d) => d.original || d.name).join(' / '),
-      released: v.released ?? null, length_minutes: v.length_minutes ?? null,
+      released: v.released ?? null, length_minutes: v.length_minutes ?? null, votes: v.votecount ?? 0,
       names: [v.title, v.alttitle, ...(v.titles ?? []).flatMap((t) => [t.title, t.latin]), ...(v.aliases ?? [])].filter(Boolean),
       image: v.image?.url ?? null, nsfw: (v.image?.sexual ?? 0) >= 0.5,
     };
@@ -43,6 +43,24 @@ export function createVndb({ endpoint = process.env.VNDB_ENDPOINT ?? 'https://ap
       const filters = id ? ['id', '=', id] : ['search', '=', q.trim()];
       const r = await post('/vn', { filters, fields: VN_FIELDS, results: 15, ...(id ? {} : { sort: 'searchrank' }) });
       return r.results.map(toGame);
+    },
+    async cards(ids) {
+      const r = await post('/vn', { filters: anyOf(ids.map((id) => ['id', '=', checkId(id)])), fields: VN_FIELDS, results: 100 });
+      return r.results.map(toGame);
+    },
+    // 遊んだことのある作品を選ぶための一覧。よく知られた順
+    async browse({ dev, page = 1 }) {
+      if (dev && !/^p\d+$/.test(dev)) throw new InputError('ブランドのIDが正しくありません');
+      const filters = ['and', ['olang', '=', 'ja'], ['votecount', '>=', dev ? 5 : 300], ...(dev ? [['developer', '=', ['id', '=', dev]]] : [])];
+      const r = await post('/vn', { filters, fields: VN_FIELDS, sort: 'votecount', reverse: true, results: 60, page: Math.max(1, Math.min(20, page)) });
+      return { items: r.results.map(toGame), more: Boolean(r.more) };
+    },
+    // SteamのアプリIDから作品を引く
+    async bySteam(appids) {
+      const r = await post('/release', { filters: anyOf(appids.map((id) => ['extlink', '=', ['steam', Number(id)]])), fields: 'extlinks.name, extlinks.id, vns.id', results: 100 });
+      const map = new Map();
+      for (const x of r.results) for (const l of x.extlinks ?? []) if (l.name === 'steam' && x.vns?.length === 1) map.set(String(l.id), x.vns[0].id);
+      return map;
     },
     async details(ids) {
       const r = await post('/vn', { filters: anyOf(ids.map((id) => ['id', '=', checkId(id)])), fields: META, results: 100 });

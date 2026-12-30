@@ -299,6 +299,10 @@ export function openStore(file) {
         row.completed_on = row.status === 'complete' ? localDate() : null;
       update('games', id, row);
     },
+    linkGame(id, vn) {
+      need('games', id, '作品');
+      run("UPDATE games SET vndb_id = ?, brand = CASE WHEN brand = '' THEN ? ELSE brand END, released = COALESCE(released, ?), length_minutes = COALESCE(length_minutes, ?), cover_nsfw = ? WHERE id = ?", vn.vndb_id, vn.brand ?? '', vn.released ?? null, vn.length_minutes ?? null, vn.nsfw ? 1 : 0, id);
+    },
     setCover: (id, cover) => update('games', id, { cover }),
     // Windowsの起動履歴にあった時間。二重に数えないよう、計測を始める前の作品にだけ入れる
     setPast(id, past) {

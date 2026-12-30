@@ -6,12 +6,13 @@ import { InputError } from './db.mjs';
 import { detect, findGames, normalize, usefulNames } from './detect.mjs';
 import { routeCandidates } from './vndb.mjs';
 import { recommend, seedQueries, slimMeta } from './recommend.mjs';
-import { readProgress } from './saves.mjs';
+import { findPast, steamPlayed } from './past.mjs';
+import { readProgress, saveDirs } from './saves.mjs';
 import { parseExePaths } from './watcher.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../scripts/scan.ps1', import.meta.url));
 const DAY = 86400000;
-const RULE = 4; // 探し方を変えたら増やす。次の起動で探し直す
+const RULE = 5; // 探し方を変えたら増やす。次の起動で探し直す
 const PRESETS = JSON.parse(readFileSync(new URL('../presets/routes.json', import.meta.url), 'utf8'));
 const RULES = JSON.parse(readFileSync(new URL('../presets/progress.json', import.meta.url), 'utf8'));
 
@@ -35,7 +36,15 @@ export const windowsProbe = {
 export const guessStatus = (past, now = Date.now()) => (!past?.runs && !past?.last ? 'backlog' : past.last && now - new Date(past.last) < 30 * DAY ? 'playing' : 'paused');
 
 // 「題名 -副題-」は題名だけでも同じ作品とみなす
-export const isSame = (name, vn) => { const n = normalize(name); return vn.names.some((t) => normalize(t) === n || normalize(t.split(/\s+[-－—~～〜]/)[0]) === n); };
+const baseTitle = (t) => t.split(/\s*[〜～]|\s+[-－−–—]/)[0];
+export const isSame = (name, vn) => { const n = normalize(name); return vn.names.some((t) => normalize(t) === n || normalize(baseTitle(t)) === n); };
+// 候補から1つに決める。同じ題名が複数あるときは、圧倒的によく知られているものだけを選ぶ
+export function pick(name, hits) {
+  const full = hits.filter((h) => h.names.some((t) => normalize(t) === normalize(name))), list = full.length ? full : hits.filter((h) => isSame(name, h));
+  if (list.length < 2) return list[0] ?? null;
+  const [a, b] = [...list].sort((x, y) => (y.votes ?? 0) - (x.votes ?? 0));
+  return (a.votes ?? 0) >= 3 * Math.max(1, b.votes ?? 0) ? a : null;
+}
 
 export function createScanner({ store, vndb, saveCover, probe = windowsProbe, platform = process.platform, wait = 1500 }) {
   const status = { phase: platform === 'win32' ? 'idle' : 'unsupported', done: 0, total: 0, added: 0, error: null };
@@ -101,6 +110,76 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
     store.setSetting('routes_rule', 2);
   }
 
+  // 題名のまま登録された作品を、あとからVNDBと結びつける
+  async function link(id, vn) {
+    const other = store.get('SELECT title FROM games WHERE vndb_id = ? AND id <> ?', vn.vndb_id, id);
+    if (other) throw new InputError(`その作品は『${other.title}』として登録済みです`);
+    const g = store.game(id), had = store.get('SELECT 1 AS hit FROM routes WHERE game_id = ?', id);
+    store.linkGame(id, vn);
+    if (!had) store.replaceRoutes(id, routeCandidates(await vndb.characters(vn.vndb_id)), { state: 'auto' });
+    applyPresets();
+    if (!g.cover) await saveCover(id, vn);
+  }
+  async function linkUnknown() {
+    if (store.setting('link_rule') === RULE) return;
+    for (const g of store.all("SELECT id, title FROM games WHERE vndb_id IS NULL AND exe_paths <> ''")) {
+      const hit = pick(g.title, await vndb.search(g.title)); await sleep();
+      if (hit) { await link(g.id, hit).catch((e) => console.error('VNDBとの結びつけ:', e.message)); await sleep(); }
+    }
+    store.setSetting('link_rule', RULE);
+  }
+
+  // もう入っていないゲームの形跡。勝手に登録はせず、候補として見せる
+  async function searchPast(raw) {
+    const known = [];
+    for (const g of store.all("SELECT vndb_id, exe_paths FROM games WHERE exe_paths <> ''")) for (const d of await saveDirs(dirname(g.exe_paths.split(/\r?\n/)[0].trim().replace(/^"|"$/g, '')), RULES[g.vndb_id])) known.push(d.toLowerCase());
+    const save = (dir, path, names, past, hits) => {
+      const mine = hits.length === 1 && store.get('SELECT id FROM games WHERE vndb_id = ?', hits[0].vndb_id);
+      if (mine) store.setPast(mine.id, past);
+      store.saveFound({ dir, path, names: JSON.stringify(names), exes: '[]', engine: '', past: JSON.stringify(past), suggestions: JSON.stringify(hits), state: mine ? 'added' : hits.length ? 'past' : 'nohit', game_id: mine?.id ?? null });
+    };
+    const seen = (dir) => store.get('SELECT 1 AS hit FROM found_games WHERE dir = ?', dir);
+    for (const p of await findPast(raw, known)) {
+      const dir = `past:${p.dir.toLowerCase()}`;
+      if (seen(dir) || seen(p.dir.toLowerCase())) continue;
+      await enqueue(async () => {
+        const all = new Map(); let sure = null;
+        for (const name of p.names.slice(0, 2)) { const hits = await vndb.search(name); await sleep(); sure = pick(name, hits); if (sure) break; for (const h of hits.slice(0, 3)) all.set(h.vndb_id, h); }
+        save(dir, `${p.how}：${p.dir}`, p.names, p.past, sure ? [sure] : [...all.values()].slice(0, 4));
+      });
+    }
+    const steam = [...await steamPlayed(raw.drives ?? [])].filter(([id]) => !seen(`steam:${id}`));
+    for (let i = 0; i < steam.length; i += 40) await enqueue(async () => {
+      const part = steam.slice(i, i + 40), map = await vndb.bySteam(part.map(([id]) => id)); await sleep();
+      const cards = map.size ? new Map((await vndb.cards([...new Set(map.values())])).map((c) => [c.vndb_id, c])) : new Map();
+      for (const [id, past] of part) { const c = cards.get(map.get(id)); save(`steam:${id}`, `Steamの履歴：約${Math.max(1, Math.round(past.seconds / 3600))}時間`, [c?.title ?? id], past, c ? [c] : []); }
+      await sleep();
+    });
+  }
+
+  // 「遊んだことがある」と選んだ作品をまとめて登録する
+  const adding = { done: 0, total: 0 };
+  function addPlayed(ids, how) {
+    if (!['complete', 'paused', 'backlog'].includes(how)) throw new InputError('状態が正しくありません');
+    const list = [...new Set(ids)].filter((id) => /^v\d+$/.test(id) && !store.get('SELECT 1 AS hit FROM games WHERE vndb_id = ?', id)).slice(0, 200);
+    if (adding.done === adding.total) Object.assign(adding, { done: 0, total: 0 });
+    adding.total += list.length; status.error = null;
+    for (const id of list) enqueue(async () => {
+      try {
+        const vn = await vndb.vn(id); await sleep();
+        const game = await register({ dir: `picked:${id}`, exes: '[]', past: '{}' }, vn); await sleep();
+        store.bulkStatus([game], how);
+      } finally { adding.done++; if (adding.done === adding.total) refreshRecommend(); }
+    }).catch((e) => { status.error = e.message; });
+    return { count: list.length };
+  }
+  async function acceptPast(id, vndbId, how) {
+    const row = need(id), vn = JSON.parse(row.suggestions).find((x) => x.vndb_id === vndbId) ?? await vndb.vn(vndbId ?? '');
+    const game = await register(row, vn);
+    if (['complete', 'paused', 'backlog'].includes(how)) store.bulkStatus([game], how);
+    return { id: game };
+  }
+
   async function identify(dir, manual = false) {
     const row = store.get("SELECT * FROM found_games WHERE dir = ? AND state IN ('pending', 'maybe', 'trial')", dir);
     if (!row) return;
@@ -108,10 +187,9 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
     for (const name of JSON.parse(row.names).slice(0, 4)) {
       const hits = await vndb.search(name);
       await sleep();
-      const full = hits.filter((h) => h.names.some((t) => normalize(t) === normalize(name)));
-      const exact = full.length === 1 ? full : hits.filter((h) => isSame(name, h));
-      if (exact.length === 1) { await register(row, exact[0]); await sleep(); return; }
-      for (const h of [...exact, ...hits.slice(0, 4)]) if (suggestions.size < 5) suggestions.set(h.vndb_id, h);
+      const hit = pick(name, hits);
+      if (hit) { await register(row, hit); await sleep(); return; }
+      for (const h of hits.slice(0, 5)) if (suggestions.size < 5) suggestions.set(h.vndb_id, h);
     }
     // エンジンが分からず候補も無いものは、ゲームではないかもしれないので確認欄に出さない
     store.saveFound({ ...row, state: row.state === 'maybe' && !manual && !suggestions.size ? 'maybe' : 'pending', suggestions: JSON.stringify([...suggestions.values()]) });
@@ -170,7 +248,7 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
     scanning = true;
     Object.assign(status, { phase: 'searching', done: 0, total: 0, added: 0, error: null });
     try {
-      const items = await findGames(await probe.collect());
+      const raw = await probe.collect(), items = await findGames(raw);
       const names = await Promise.resolve(probe.versions(items.map((i) => i.exes[0]))).catch(() => []);
       const byPath = new Map(names.map((v) => [v.path.toLowerCase(), v]));
       for (const i of items) { const v = byPath.get(i.exes[0].toLowerCase()); i.names = usefulNames([...i.names, v?.product, v?.description, i.folder]); }
@@ -178,6 +256,8 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
       const dirs = items.map(record).filter(Boolean);
       Object.assign(status, { phase: 'matching', total: dirs.length });
       for (const d of dirs) { await enqueue(() => identify(d)); status.done++; }
+      await linkUnknownSafely();
+      await searchPast(raw).catch((e) => { console.error('以前のゲーム探しエラー:', e.message); });
       store.setSetting('last_scan', new Date().toISOString());
       store.setSetting('match_rule', RULE);
     } catch (e) {
@@ -185,6 +265,8 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
       status.error = e.message;
     } finally { scanning = false; status.phase = 'idle'; await syncProgress(); refreshRecommend(); }
   }
+
+  const linkUnknownSafely = () => enqueue(linkUnknown).catch((e) => console.error('VNDBとの結びつけエラー:', e.message));
 
   // 起動中の未登録プログラムがノベルゲームなら、その場で登録する
   async function consider(p) {
@@ -203,10 +285,13 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
   const need = (id) => { const r = store.get('SELECT rowid AS id, * FROM found_games WHERE rowid = ?', id); if (!r) throw Object.assign(new InputError('候補が見つかりません'), { status: 404 }); return r; };
   let timer, saveTimer;
   return {
-    status: () => ({ ...status, last: store.setting('last_scan'), waiting: store.get("SELECT COUNT(*) AS n FROM found_games WHERE state = 'pending'").n }),
+    status: () => ({ ...status, adding: { ...adding }, past: store.get("SELECT COUNT(*) AS n FROM found_games WHERE state = 'past'").n, last: store.setting('last_scan'), waiting: store.get("SELECT COUNT(*) AS n FROM found_games WHERE state = 'pending'").n }),
     run, consider, syncProgress, refreshRecommend, recommendations,
-    list: () => store.all("SELECT rowid AS id, * FROM found_games WHERE state IN ('pending', 'maybe', 'trial') ORDER BY state DESC, path").map((r) => ({ id: r.id, path: r.path, engine: r.engine, state: r.state, names: JSON.parse(r.names), suggestions: JSON.parse(r.suggestions) })),
-    accept: (id, vndbId) => enqueue(async () => ({ id: await register(need(id), await vndb.vn(vndbId ?? '')) })),
+    list: () => store.all("SELECT rowid AS id, * FROM found_games WHERE state IN ('pending', 'maybe', 'trial', 'past') ORDER BY state DESC, path").map((r) => ({ id: r.id, path: r.path, engine: r.engine, state: r.state, names: JSON.parse(r.names), suggestions: JSON.parse(r.suggestions) })),
+    accept: (id, vndbId, how) => enqueue(() => acceptPast(id, vndbId, how)),
+    addPlayed, browse: (q) => enqueue(() => vndb.browse(q)),
+    link: (id, vndbId) => enqueue(async () => link(id, await vndb.vn(vndbId ?? ''))),
+    brands: () => { const m = new Map(); for (const x of store.metas()) for (const d of x.devs) { const o = m.get(d.id) ?? { ...d, n: 0 }; o.n++; m.set(d.id, o); } return [...m.values()].sort((a, b) => b.n - a.n); },
     // VNDBに無い作品は、見つけた名前のまま登録する
     acceptAsIs(id) {
       const r = need(id), past = JSON.parse(r.past);

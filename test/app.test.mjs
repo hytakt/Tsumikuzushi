@@ -392,3 +392,46 @@ test('案の名だけのルートは、元の姓名と進捗を引き継ぐ', ()
   s.replaceRoutes(g, [{ name: '椋' }, { name: '杏' }, { name: 'AFTER', requires: [0, 1] }], { state: 'preset' });
   assert.deepEqual(one(s, g).routes.map((r) => [r.name, r.status]), [['藤林 椋', 'done'], ['藤林 杏', 'todo'], ['AFTER', 'todo']]);
 });
+
+test('入っていないゲームの形跡を、起動記録とセーブデータから探す', async () => {
+  const { findPast, steamPlayed } = await import('../src/past.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'past-')), docs = join(root, 'docs');
+  mkdirSync(join(docs, 'feng', '冬の聖域', 'savedata'), { recursive: true }); writeFileSync(join(docs, 'feng', '冬の聖域', 'savedata', 'a.ksd'), '');
+  mkdirSync(join(docs, 'Key', '登録済み', 'savedata'), { recursive: true }); writeFileSync(join(docs, 'Key', '登録済み', 'savedata', 'read.sav'), '');
+  mkdirSync(join(docs, '授業メモ')); writeFileSync(join(docs, '授業メモ', 'a.txt'), '');
+  const known = [join(docs, 'Key', '登録済み', 'savedata').toLowerCase()];
+  const past = await findPast({
+    saveBases: [docs], history: [],
+    mui: [{ path: 'C:\\Program Files (x86)\\KEY\\SummerPockets\\SiglusEngine.exe', name: 'SiglusEngine' }, { path: 'C:\\x\\夏空.exe', name: '夏空カナタ' }, { path: 'C:\\x\\y\\setup.exe', name: '夏空 セットアップ' }, { path: 'C:\\t\\tool.exe', name: 'My Tool' }],
+    compat: ['C:\\Program Files\\エクセル統計\\a.exe'],
+  }, known);
+  assert.deepEqual(past.map((p) => p.names[0]).sort(), ['SummerPockets', '冬の聖域', '夏空カナタ'].sort());
+  const cfg = join(root, 'Program Files (x86)', 'Steam', 'userdata', '1', 'config'); mkdirSync(cfg, { recursive: true });
+  writeFileSync(join(cfg, 'localconfig.vdf'), '"apps"\n{\n "897220"\n {\n "LastPlayed" "1600000000"\n "Playtime" "600"\n "cloud"\n {\n }\n }\n "5"\n {\n }\n "111111"\n {\n "Playtime" "1"\n }\n}');
+  assert.deepEqual([...await steamPlayed([root])].map(([id, p]) => [id, p.seconds]), [['897220', 36000]]);
+});
+
+test('同名の作品は圧倒的に有名な方だけを選び、迷うときは選ばない', async () => {
+  const { pick } = await import('../src/scanner.mjs');
+  const v = (id, votes, ...names) => ({ vndb_id: id, votes, names });
+  assert.equal(pick('桜の詩', [v('a', 900, '桜の詩 −森の上−'), v('b', 20, '桜の詩 -春-')]).vndb_id, 'a');
+  assert.equal(pick('桜の詩', [v('a', 90, '桜の詩 -森-'), v('b', 60, '桜の詩 -春-')]), null);
+  assert.equal(pick('十字〜路', [v('c', 9, '十字〜路')]).vndb_id, 'c');
+});
+
+test('選んだ作品をまとめてコンプ登録し、形跡から登録し、あとからVNDBと結びつける', async () => {
+  const s = openStore(':memory:'), card = (id, t) => ({ vndb_id: id, title: t, names: [t], brand: 'K', released: null, length_minutes: 60, votes: 9 });
+  const db = { v1: card('v1', '夏'), v2: card('v2', '秋'), v3: card('v3', '冬') };
+  const vndb = { vn: async (id) => db[id], search: async () => [db.v3], characters: async () => [{ name: 'H', role: 'primary', sex: 'f', spoiler: false }], details: async () => [], discoverQueries: () => [] };
+  const sc = createScanner({ store: s, vndb, saveCover: async () => {}, probe: {}, platform: 'test', wait: 0 });
+  assert.equal(sc.addPlayed(['v1', 'v1', 'bad'], 'complete').count, 1);
+  while (sc.status().adding.done < 1) await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual([s.games()[0].title, s.games()[0].status, s.games()[0].completed_on, s.games()[0].routes[0].status], ['夏', 'complete', null, 'done']);
+  s.saveFound({ dir: 'past:x', path: 'x', names: '["秋"]', exes: '[]', engine: '', past: '{"runs":1,"seconds":3600,"last":"2020-01-01T00:00:00.000Z"}', suggestions: JSON.stringify([db.v2]), state: 'past', game_id: null });
+  const { id } = await sc.accept(sc.list()[0].id, 'v2', 'complete');
+  assert.deepEqual([one(s, id).status, one(s, id).total_seconds], ['complete', 3600]);
+  const g = s.createGame({ title: '冬' });
+  await sc.link(g, 'v3');
+  assert.deepEqual([one(s, g).vndb_id, one(s, g).brand, one(s, g).routes.length], ['v3', 'K', 1]);
+  await assert.rejects(sc.link(id, 'v3'), /登録済み/);
+});

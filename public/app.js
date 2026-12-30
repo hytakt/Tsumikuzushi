@@ -69,6 +69,31 @@ async function nextPage() {
     ${next.hidden.length ? `<section><details><summary>勧めないことにした作品 ${next.hidden.length}本</summary>${next.hidden.map((x) => `<div class="row between" style="padding:6px 0"><span>${esc(x.title)}</span><button class="text" data-act="plan" data-key="${x.key}" data-v="">戻す</button></div>`).join('')}</details></section>` : ''}`;
 }
 
+/* ---------- 遊んだ作品をタップで追加 ---------- */
+const tap = { by: '', picked: new Map(), items: [], page: 1, more: false, q: '', error: '' };
+const owns = (id) => state.games.some((g) => g.vndb_id === id);
+async function tapLoad(append) {
+  tap.error = '';
+  try {
+    const r = tap.q ? { items: await api('GET', `/vndb/search?q=${encodeURIComponent(tap.q)}`), more: false } : await api('GET', `/vndb/browse?page=${tap.page}${tap.by ? `&dev=${tap.by}` : ''}`);
+    tap.items = append ? [...tap.items, ...r.items] : r.items; tap.more = r.more;
+  } catch (e) { tap.error = e.message; }
+}
+const tapBar = () => `<span class="num"><b>${tap.picked.size}本</b>を選択中</span><button class="primary" data-act="tap-add" data-v="complete">コンプで追加</button><button data-act="tap-add" data-v="paused">途中で追加</button><button data-act="tap-add" data-v="backlog">積みで追加</button>`;
+async function playedPage() {
+  const brands = await api('GET', '/brands'), a = state.scan.adding;
+  if (!tap.items.length && !tap.error) await tapLoad();
+  return `<h1>遊んだ作品をまとめて追加</h1><p style="margin:8px 0 20px">遊んだことのある作品をタップして、下のボタンを押すだけです。PCに入っていなくても登録できます。</p>
+    ${a.total > a.done ? `<p class="pickbar">登録しています（${a.done} / ${a.total}）。このまま他の作品も選べます。</p>` : ''}
+    <form class="tools" data-tapsearch><input type="search" name="q" value="${esc(tap.q)}" placeholder="題名で探す（例：サマポケ）" aria-label="題名で探す" style="width:280px"><button>探す</button></form>
+    <div class="tabs" style="margin-bottom:18px"><button data-act="tap-by" data-v="" aria-pressed="${!tap.by && !tap.q}">人気順</button>${brands.slice(0, 24).map((b) => `<button data-act="tap-by" data-v="${b.id}" aria-pressed="${tap.by === b.id && !tap.q}">${esc(b.name)}</button>`).join('')}</div>
+    ${tap.error ? `<p class="err">${esc(tap.error)}</p>` : ''}
+    <div class="grid">${tap.items.map((h) => `<button class="game tap ${tap.picked.has(h.vndb_id) ? 'picked' : ''}" data-act="tap" data-v="${h.vndb_id}" aria-pressed="${tap.picked.has(h.vndb_id)}" ${owns(h.vndb_id) ? 'disabled' : ''}>${cover(h, false)}<b>${esc(h.title)}</b><span class="sub">${owns(h.vndb_id) ? '登録済み' : esc(h.brand)}</span></button>`).join('')}</div>
+    ${!tap.items.length && !tap.error ? '<p class="empty">見つかりませんでした。別の表記で探してください。</p>' : ''}
+    ${tap.more ? '<button data-act="tap-more" style="margin-top:20px">もっと見る</button>' : ''}
+    <div class="tapbar row" ${tap.picked.size ? '' : 'hidden'}>${tapBar()}</div>`;
+}
+
 /* ---------- 取り込み ---------- */
 const busy = () => ['searching', 'matching'].includes(state.scan.phase);
 function scanText() {
@@ -84,8 +109,11 @@ async function foundPage() {
   const item = (f) => `<article class="found" data-found="${f.id}"><div class="row between" style="align-items:start"><div style="min-width:0;flex:1"><b>${esc(f.names[0] ?? f.path.split(/[\\/]/).pop())}</b><p class="sub" style="overflow-wrap:anywhere">${esc(f.path)}${f.engine ? `（${esc(f.engine)}）` : ''}</p></div>
       <div class="row">${f.state === 'pending' ? '' : `<button data-act="found-lookup" data-id="${f.id}">VNDBで探す</button>`}<button data-act="found-asis" data-id="${f.id}">この名前で登録</button><button class="text" data-act="found-ignore" data-id="${f.id}">登録しない</button></div></div>
       ${f.suggestions.length ? `<p class="sub">この中にあれば選んでください</p><div class="picks">${f.suggestions.map((h) => `<button data-act="found-accept" data-id="${f.id}" data-v="${h.vndb_id}">${cover(h, false)}<span>${esc(h.title)}<br><span class="sub">${esc(h.brand)}</span></span></button>`).join('')}</div>` : ''}</article>`;
-  const pending = by('pending');
+  const pending = by('pending'), past = by('past');
+  const gone = (f) => `<article class="found" data-found="${f.id}"><p class="sub" style="overflow-wrap:anywhere">${esc(f.path)}${f.suggestions.length > 1 ? '　この中にあれば選んでください' : ''}</p>${f.suggestions.map((h) => `<div class="hit" style="border:0;padding:2px 0">${cover(h, false)}<div><b>${esc(h.title)}</b><br><span class="sub">${esc(h.brand)}</span></div><div class="row"><button data-act="found-accept" data-id="${f.id}" data-v="${h.vndb_id}" data-status="complete">コンプ</button><button data-act="found-accept" data-id="${f.id}" data-v="${h.vndb_id}" data-status="paused">途中</button></div></div>`).join('')}<button class="text" data-act="found-ignore" data-id="${f.id}" style="justify-self:start">登録しない</button></article>`;
   return `<div class="row between"><h1>取り込み</h1><button class="primary" data-act="scan" ${busy() || state.scan.phase === 'unsupported' ? 'disabled' : ''}>${busy() ? '探しています…' : '今すぐ探す'}</button></div><p style="margin:8px 0 28px">${scanText()}</p>
+    <section class="pickbar row between"><span>PCに残っていない作品も、表紙をタップするだけで登録できます。</span><a href="#/played">遊んだ作品をまとめて追加</a></section>
+    ${past.length ? `<section><h2>前に遊んだ形跡 <span class="num">${past.length}</span></h2><p class="sub">今はPCに入っていませんが、記録が残っていた作品です。</p>${past.map(gone).join('')}</section>` : ''}
     <section><h2>確認が必要なもの <span class="num">${pending.length}</span></h2>${pending.length ? `<p class="sub">ゲームらしいものの、作品を1つに決められませんでした。</p>${pending.map(item).join('')}` : '<p class="empty">ありません。</p>'}</section>
     ${by('trial').length ? `<section><details><summary>体験版 ${by('trial').length}件</summary>${by('trial').map(item).join('')}</details></section>` : ''}
     ${by('maybe').length ? `<section><details><summary>ゲームかどうか分からないソフト ${by('maybe').length}件</summary><p class="sub">「VNDBで探す」を押すまで、名前は外部に送りません。</p>${by('maybe').map(item).join('')}</details></section>` : ''}`;
@@ -94,7 +122,7 @@ async function foundPage() {
 /* ---------- 本棚 ---------- */
 function library() {
   if (!state.games.length && state.scan.phase !== 'unsupported') return `<section class="stack" style="justify-items:start;padding:40px 0"><h1>${busy() ? 'PCの中のゲームを探しています' : 'まだ作品がありません'}</h1><p>${scanText()}</p>${busy() ? '' : '<a href="#/found">取り込みを開く</a>'}</section>`;
-  if (!state.games.length) return `<section class="stack" style="justify-items:start;padding:40px 0"><h1>まだ1本も登録されていません</h1><p>作品名で検索すると、表紙とキャラクターをVNDBから取り込めます。</p><button class="primary" data-act="add">最初の作品を追加</button></section>`;
+  if (!state.games.length) return `<section class="stack" style="justify-items:start;padding:40px 0"><h1>まだ1本も登録されていません</h1><p>作品名で検索すると、表紙とキャラクターをVNDBから取り込めます。</p><button class="primary" data-act="add">最初の作品を追加</button><a href="#/played">遊んだ作品をまとめて追加</a></section>`;
   const playing = state.games.filter((g) => g.status === 'playing').sort((a, b) => (b.last_played ?? '').localeCompare(a.last_played ?? ''));
   const count = (s) => state.games.filter((g) => s === 'all' || g.status === s).length;
   return `${playing.length ? `<section><h2>続きから</h2><div class="continue">${playing.slice(0, 4).map((g) => `<article class="slot"><a href="#/game/${g.id}" tabindex="-1" aria-hidden="true">${cover(g, false)}</a><div>
@@ -148,7 +176,7 @@ async function gamePage(id) {
       <div><h1>${esc(g.title)}</h1><p class="sub">${esc(g.brand)}${g.vndb_id ? ` <a href="https://vndb.org/${esc(g.vndb_id)}" target="_blank" rel="noreferrer">VNDB</a>` : ''}${g.routes_source ? ` <a href="${esc(g.routes_source)}" target="_blank" rel="noreferrer">攻略ページ（ネタバレあり）</a>` : ''}</p></div>
       <div class="row"><select data-game-status aria-label="状態" style="width:auto">${options(STATUS, g.status)}</select>
         ${on ? `<button class="primary" data-act="stop" data-id="${on.id}" ${on.source === 'auto' ? 'disabled' : ''}>${on.source === 'auto' ? '自動で計測中' : '計測を止める'}</button>` : '<button class="primary" data-act="timer">計測を始める</button>'}
-        <button data-act="edit">作品を編集</button></div>
+        <button data-act="edit">作品を編集</button>${g.vndb_id ? '' : '<button data-act="relink">VNDBと結びつける</button>'}</div>
       <dl class="facts num">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></div></section>
     <section><div class="row between"><h2>再開メモ</h2><button class="text" data-act="note">メモを書く</button></div>${message(g)}</section>
     <section><div class="row between"><h2>ルート${tentative(g) ? ' <span class="badge">仮</span>' : rate(g) === null ? '' : ` <span class="num">達成率 ${rate(g)}%</span>`}</h2><button data-act="route-add">ルートを追加</button></div>
@@ -194,7 +222,7 @@ function settingsPage() {
   return `<h1 style="margin-bottom:24px">設定</h1><section class="stack"><h2>表示</h2>
     <label class="check"><input type="checkbox" data-setting="spoiler_guard" ${s.spoiler_guard ? 'checked' : ''}>ネタバレ指定のルートは、攻略を始めるまで名前を伏せる</label>
     <label class="check"><input type="checkbox" data-setting="blur_nsfw" ${s.blur_nsfw ? 'checked' : ''}>過激な表紙をぼかす</label></section>
-    <section class="stack"><h2>自動取り込み</h2><label class="check"><input type="checkbox" data-setting="auto_scan" ${s.auto_scan ? 'checked' : ''}>PCの中のゲームを1日1回探し、知らないゲームを起動したときも登録する</label><p class="sub">ゲームらしいものの名前だけをVNDBに送って照合します。</p></section>
+    <section class="stack"><h2>自動取り込み</h2><label class="check"><input type="checkbox" data-setting="auto_scan" ${s.auto_scan ? 'checked' : ''}>PCの中のゲームを1日1回探し、知らないゲームを起動したときも登録する</label><p class="sub">ゲームらしいものの名前と、Steamで遊んだアプリのIDだけをVNDBに送って照合します。</p></section>
     <section class="stack"><h2>進み具合の自動反映</h2><label class="check"><input type="checkbox" data-setting="read_saves" ${s.read_saves ? 'checked' : ''}>ゲームのセーブデータを読み、クリアと既読率を反映する</label><p class="sub">読むだけで、セーブデータは変更しません。対応していないゲームは、時間の目安だけを出します。</p></section>
     <section class="stack"><h2>プレイ時間の自動計測</h2><p>${WATCH[state.watcher]}</p></section>
     <section class="stack"><h2>スマホから見る</h2>${state.lan.length ? `<p>同じWi-Fiにつないだスマホで、次のURLを開いてください。URLを知っている人は記録を見たり変えたりできます。</p>${state.lan.map((u) => `<code style="overflow-wrap:anywhere">${esc(u)}</code>`).join('')}` : '<p>PCで <code>start-lan.bat</code> から起動すると、PCで開いたこの画面にスマホ用のURLが出ます。</p>'}</section>
@@ -206,9 +234,9 @@ let renderNo = 0;
 async function render() {
   const no = ++renderNo;
   const [, page, id] = location.hash.split('/');
-  document.querySelectorAll('.top nav a').forEach((a) => a.toggleAttribute('aria-current', a.hash === `#/${page === 'game' ? '' : page ?? ''}`));
+  document.querySelectorAll('.top nav a').forEach((a) => a.toggleAttribute('aria-current', a.hash === `#/${page === 'game' ? '' : page === 'played' ? 'found' : page ?? ''}`));
   let html;
-  try { html = page === 'game' ? await gamePage(id) : page === 'stats' ? await statsPage() : page === 'next' ? await nextPage() : page === 'found' ? await foundPage() : page === 'settings' ? settingsPage() : library(); }
+  try { html = page === 'game' ? await gamePage(id) : page === 'stats' ? await statsPage() : page === 'played' ? await playedPage() : page === 'next' ? await nextPage() : page === 'found' ? await foundPage() : page === 'settings' ? settingsPage() : library(); }
   catch (e) { html = `<p class="err">${esc(e.message)}</p>`; }
   if (no !== renderNo) return;
   const scroll = $('.chart')?.scrollLeft;
@@ -218,7 +246,7 @@ async function render() {
 }
 function nowBar() {
   $('#now').innerHTML = state.running.map((s) => { const g = game(s.game_id); return g ? `<span class="num"><a href="#/game/${g.id}">${esc(g.title)}</a> を計測中 <span data-since="${s.started_at}"></span></span>${s.source === 'timer' ? `<button data-act="stop" data-id="${s.id}">止める</button>` : ''}` : ''; }).join('');
-  $('#wait').textContent = busy() ? ' …' : state.scan.waiting ? ` ${state.scan.waiting}` : '';
+  $('#wait').textContent = busy() ? ' …' : state.scan.waiting + state.scan.past ? ` ${state.scan.waiting + state.scan.past}` : '';
   tickClock();
 }
 function tickClock() { document.querySelectorAll('[data-since]').forEach((e) => { const n = Math.max(0, Math.floor((Date.now() + clockSkew - new Date(e.dataset.since)) / 1000)); e.textContent = `${Math.floor(n / 3600)}:${String(Math.floor(n / 60) % 60).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`; }); }
@@ -228,11 +256,11 @@ async function refresh() { await load(); await render(); }
 // 自動計測と取り込みの進み具合を画面に反映する（取り込み中は3秒、ふだんは15秒ごと）
 let ticks = 0;
 setInterval(async () => {
-  if (document.hidden || !state || (++ticks % 5 && !busy())) return;
+  if (document.hidden || !state || (++ticks % 5 && !busy() && state.scan.adding.done === state.scan.adding.total)) return;
   const sig = () => JSON.stringify([state.running.map((s) => s.id), state.watcher, state.scan, state.games.map((g) => [g.status, g.progress?.savedAt])]);
   const before = sig();
   try { await load(); } catch { return; }
-  if (sig() !== before && !$('#dlg').open && document.activeElement?.id !== 'q' && !ui.picking) render(); else nowBar();
+  if (sig() !== before && !$('#dlg').open && !tap.picked.size && document.activeElement?.id !== 'q' && !ui.picking) render(); else nowBar();
 }, 3000);
 addEventListener('hashchange', () => { scrollTo(0, 0); render(); });
 
@@ -276,8 +304,13 @@ function gameForm(g) {
   };
 }
 
-function addDialog() {
-  dlg.innerHTML = `<div class="stack"><h2>作品を追加</h2><form class="row" style="flex-wrap:nowrap"><input name="q" type="search" required placeholder="作品名、またはVNDBのURL" aria-label="作品名、またはVNDBのURL"><button class="primary">検索</button></form><p class="err" role="alert"></p><div id="hits"></div><div class="row between"><button class="text" data-manual>手入力で追加する</button><button data-close>閉じる</button></div></div>`;
+function linkDialog(g) {
+  addDialog(g);
+  $('[name=q]', dlg).value = g.title; $('form', dlg).requestSubmit();
+}
+function addDialog(target) {
+  target = target?.title ? target : null;
+  dlg.innerHTML = `<div class="stack"><h2>${target ? 'VNDBの作品と結びつける' : '作品を追加'}</h2><form class="row" style="flex-wrap:nowrap"><input name="q" type="search" required placeholder="作品名、またはVNDBのURL" aria-label="作品名、またはVNDBのURL"><button class="primary">検索</button></form><p class="err" role="alert"></p><div id="hits"></div><div class="row between"><button class="text" data-manual ${target ? 'hidden' : ''}>手入力で追加する</button><button data-close>閉じる</button></div></div>`;
   dlg.showModal();
   $('[data-manual]', dlg).onclick = () => gameForm(null);
   $('form', dlg).onsubmit = async (e) => {
@@ -286,7 +319,7 @@ function addDialog() {
     try {
       const hits = await api('GET', `/vndb/search?q=${encodeURIComponent(e.target.q.value)}`);
       $('#hits').innerHTML = hits.length ? hits.map((h, i) => { const dup = state.games.some((g) => g.vndb_id === h.vndb_id); return `<div class="hit">${cover(h, false)}<div><b>${esc(h.title)}</b><br><span class="sub">${esc([h.brand, h.released].filter(Boolean).join('・'))}</span></div><button data-hit="${i}" ${dup ? 'disabled' : ''}>${dup ? '登録済み' : '選ぶ'}</button></div>`; }).join('') : '<p class="sub">見つかりませんでした。別の表記で探すか、手入力で追加してください。</p>';
-      $('#hits').onclick = (ev) => { const h = ev.target.closest('[data-hit]'); if (h) importForm(hits[h.dataset.hit], h); };
+      $('#hits').onclick = (ev) => { const h = ev.target.closest('[data-hit]'); if (!h) return; if (!target) return importForm(hits[h.dataset.hit], h); h.disabled = true; api('POST', `/games/${target.id}/link`, { vndb_id: hits[h.dataset.hit].vndb_id }).then(async () => { dlg.close(); await refresh(); toast('結びつけました'); }, (x) => { h.disabled = false; $('.err', dlg).textContent = x.message; }); };
     } catch (x) { $('#hits').textContent = ''; $('.err', dlg).textContent = x.message; } finally { b.disabled = false; }
   };
 }
@@ -336,7 +369,7 @@ const actions = {
   confirm: async (b, g) => { await api('POST', '/games/confirm-routes', { ids: [g.id] }); await refresh(); toast('ルートを確定しました'); },
   'confirm-picked': async () => { if (!ui.picked.size) return toast('確定する作品を選んでください'); await api('POST', '/games/confirm-routes', { ids: [...ui.picked] }); toast(`${ui.picked.size}本のルートを確定しました`); ui.picking = false; ui.picked.clear(); await refresh(); },
   scan: async () => { await api('POST', '/scan', {}); await refresh(); },
-  'found-accept': async (b) => { await foundCall(b, 'accept', { vndb_id: b.dataset.v }); toast('登録しました'); },
+  'found-accept': async (b) => { await foundCall(b, 'accept', { vndb_id: b.dataset.v, status: b.dataset.status }); toast('登録しました'); },
   'found-asis': async (b) => { await foundCall(b, 'accept'); toast('登録しました'); },
   'found-ignore': (b) => foundCall(b, 'ignore'),
   'found-lookup': async (b) => { const { added } = await foundCall(b, 'lookup'); toast(added ? '一致する作品が見つかったので登録しました' : '1つに決められなかったので「確認が必要なもの」に移しました'); },
@@ -348,6 +381,11 @@ const actions = {
   'plan-move': async (b) => { const keys = next.queue.map((p) => p.key), i = Number(b.dataset.i), j = i + Number(b.dataset.v); [keys[i], keys[j]] = [keys[j], keys[i]]; await api('PUT', '/plans/order', { keys }); await refresh(); },
   'next-refresh': async () => { await api('POST', '/next/refresh', {}); await render(); const wait = setInterval(async () => { if (!location.hash.startsWith('#/next')) return clearInterval(wait); if ((await api('GET', '/next')).state !== 'busy') { clearInterval(wait); render(); } }, 3000); },
   more: () => { ui.more = true; render(); },
+  'tap-by': async (b) => { Object.assign(tap, { by: b.dataset.v, q: '', page: 1 }); await tapLoad(); await render(); },
+  'tap-more': async (b) => { b.disabled = true; tap.page++; await tapLoad(true); await render(); },
+  tap: (b) => { const id = b.dataset.v; if (!tap.picked.delete(id)) tap.picked.set(id, 1); b.classList.toggle('picked'); b.setAttribute('aria-pressed', tap.picked.has(id)); $('.tapbar').hidden = !tap.picked.size; $('.tapbar').innerHTML = tapBar(); },
+  'tap-add': async (b) => { const { count } = await api('POST', '/played', { ids: [...tap.picked.keys()], status: b.dataset.v }); tap.picked.clear(); toast(`${count}本の登録を始めました。表紙などを取りながら進めます`); await refresh(); },
+  relink: (b, g) => linkDialog(g),
   pick: () => { ui.picking = !ui.picking; ui.picked.clear(); render(); },
   bulk: async (b) => { if (!ui.picked.size) return toast('変更する作品を選んでください'); await api('POST', '/games/bulk', { ids: [...ui.picked], status: b.dataset.v }); toast(`${ui.picked.size}本を${STATUS[b.dataset.v]}にしました`); ui.picking = false; ui.picked.clear(); await refresh(); },
   add: addDialog,
@@ -369,6 +407,10 @@ document.addEventListener('click', async (e) => {
   if (p) { e.preventDefault(); const id = Number(p.dataset.pick); if (!ui.picked.delete(id)) ui.picked.add(id); p.classList.toggle('picked'); $('#picked').textContent = `${ui.picked.size}本を選択中`; return; }
   const b = e.target.closest('[data-act]'); if (!b || !state) return;
   try { await actions[b.dataset.act](b, game(location.hash.split('/')[2])); } catch (x) { toast(x.message); }
+});
+document.addEventListener('submit', async (e) => {
+  if (!('tapsearch' in e.target.dataset)) return;
+  e.preventDefault(); Object.assign(tap, { q: e.target.q.value.trim(), by: '', page: 1 }); await tapLoad(); await render();
 });
 document.addEventListener('input', (e) => { if (e.target.id === 'q') { ui.q = e.target.value; $('#shelf').innerHTML = shelf(); } });
 document.addEventListener('change', async (e) => {

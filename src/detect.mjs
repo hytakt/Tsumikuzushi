@@ -12,7 +12,7 @@ const ENGINES = [
   ['ShiinaRio', /\.warc?$/], ['CMVS', /\.cpz$/], ['minori', /\.paz$/], ['Marble', /\.mbl$/], ['Yuka', /\.ykc$/], ['SAS5', /\.(iar|sec5)$/],
   ['Lucifen', /\.lpk$/], ['EntisGLS', /\.noa$|^entisgls\.dll$/], ['FlyingShine', /\.pd$/], ['AVG Engine V2', /\.gxp$/], ['QLIE', /^gamedata$|^data\d\.pack$/],
 ];
-const NOT_GAME = /^(unins|uninst|setup|install|update|patch|config|setting|bootstrap|supporttools|sigchk|delfile|curl|bhvc|dxweb|dxsetup|vcredist|vc_redist|crash|unitycrash|notification_helper|autorun|.*(設定|アンインスト|修復|認証|サポート|チェックツール|フォルダを開く|パッチ|part\d+\.exe|checker|config|setting|updater|uninstall))/i;
+export const NOT_GAME = /^(unins|uninst|setup|install|update|patch|config|setting|bootstrap|supporttools|sigchk|delfile|curl|bhvc|dxweb|dxsetup|vcredist|vc_redist|crash|unitycrash|notification_helper|autorun|.*(設定|アンインスト|修復|認証|サポート|チェックツール|フォルダを開く|パッチ|part\d+\.exe|checker|config|setting|updater|uninstall))/i;
 const SKIP_DIR = /^(\$.*|windows|windows kits|programdata|appdata|node_modules|system volume information|recovery|perflogs|\..*|windowsapps|microsoft.*|anaconda3|sdkcache|virtualbox vms)$/i;
 
 export async function detect(dir) {
@@ -39,14 +39,15 @@ async function heavy(d) {
   for (const s of d.dirs.slice(0, 20)) { if (sum > 5e7) break; await add(s); }
   return sum > 5e7;
 }
-const JAPANESE = /[\u3040-\u30ff\u4e00-\u9fff]/;
-const SOFTWARE = /エクセル|統計|セキュリティ|クライアント|ランチャー$|アップデート|ドライバ|電池|DLL|ウィジェット|e start|java|microsoft|office|chrome|アプリ$|会計|年賀|筆|プリンタ|辞書|ブラウザ|について$/i;
+export const JAPANESE = /[\u3040-\u30ff\u4e00-\u9fff]/;
+export const SOFTWARE = /エクセル|統計|セキュリティ|クライアント|ランチャー$|アップデート|ドライバ|電池|DLL|ウィジェット|e start|java|microsoft|office|chrome|アプリ$|会計|年賀|筆|プリンタ|辞書|ブラウザ|について$/i;
 // エンジンが分からなくても、名前と大きさからゲームらしいもの
 const looksLikeGame = (dir, names) => /[\\/]steamapps[\\/]common[\\/]/i.test(dir) || (names.some((n) => JAPANESE.test(n)) && !SOFTWARE.test(names.join('\n')) && !/^[a-z]:[\\/](program files[^\\/]*[\\/](microsoft|windows|norton|google|java|common files)|programdata|windows)/i.test(dir));
 
+export const steamRoots = (drives) => drives.map((d) => join(d, 'Program Files (x86)', 'Steam'));
 async function steamGames(drives) {
   const libs = new Set(), out = [];
-  for (const root of [...drives.map((d) => join(d, 'Program Files (x86)', 'Steam')), ...drives.map((d) => join(d, 'SteamLibrary'))]) {
+  for (const root of [...steamRoots(drives), ...drives.map((d) => join(d, 'SteamLibrary'))]) {
     libs.add(root);
     for (const m of (await readFile(join(root, 'steamapps', 'libraryfolders.vdf'), 'utf8').catch(() => '')).matchAll(/"path"\s+"([^"]+)"/g)) libs.add(m[1].replaceAll('\\\\', '\\'));
   }
