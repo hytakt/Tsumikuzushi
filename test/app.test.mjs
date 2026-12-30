@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -466,4 +466,26 @@ test('依頼文はネタバレを伏せ、返事を題名と本文に分け、no
   assert.deepEqual(parseArticle('```markdown\n# 題名\n\n## 見出し\n本文\n\n---確認---\n- 名前\n```'), { title: '題名', body: '## 見出し\n本文', check: '- 名前' });
   assert.equal(parseArticle('本文だけ\n\n---\n\n続き').body, '本文だけ\n\n---\n\n続き');
   assert.equal(toHtml('## 見**「出」**し\n一行\n二行\n\n- a\n- b\n\n**太字**で始まる <script>\n---\n> 引用'), '<h2>見<strong>「出」</strong>し</h2>\n<p>一行<br>二行</p>\n<ul><li>a</li><li>b</li></ul>\n<p><strong>太字</strong>で始まる &lt;script&gt;</p>\n<hr>\n<blockquote><p>引用</p></blockquote>');
+});
+
+test('9-nine-ゆきいろ：読んだ場面から前半のクリアを判定し、読み取り方が増えたら同じセーブも読み直す', async () => {
+  const { readProgress } = await import('../src/saves.mjs');
+  const dir = mkdtempSync(join(process.cwd(), 'tmp-')); mkdirSync(join(dir, 'savedata'));
+  try {
+    const rule = JSON.parse(readFileSync(new URL('../presets/progress.json', import.meta.url), 'utf8')).v26523;
+    const save = async (t) => writeFileSync(join(dir, 'savedata', 'datasu.ksd'), await ksd(`(const) %[\n ${t}\n]`));
+    await save('"fake_ed" => 1,\n "clear" => void,\n "d14.txt*start" => 1');
+    assert.deepEqual((({ done, started }) => [done, started])(await readProgress(dir, rule)), [[], []]);
+    await save('"fake_ed" => 1,\n "clear" => void,\n "d14.txt*start" => 1,\n "d15.txt*start" => 1');
+    const s = openStore(':memory:');
+    const g = s.createGame({ title: 'ゆき', exe_paths: join(dir, 'a.exe'), status: 'playing', routes: [{ name: '前半' }, { name: 'TRUE END' }] }, { vndb_id: 'v26523', routes_state: 'preset' });
+    // 前の版で読んだことのあるセーブ
+    s.applyProgress(g, { ...(await readProgress(dir, {})), done: [], started: [] });
+    const sc = createScanner({ store: s, vndb: {}, saveCover: async () => {}, probe: {}, platform: 'test', wait: 0 });
+    await sc.syncProgress();
+    assert.deepEqual(one(s, g).routes.map((r) => r.status), ['done', 'doing']);
+    await save('"clear" => 1,\n "allclear" => 1,\n "d15.txt*start" => 1');
+    await sc.syncProgress();
+    assert.deepEqual([one(s, g).routes.map((r) => r.status), one(s, g).status], [['done', 'done'], 'complete']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

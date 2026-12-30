@@ -191,7 +191,10 @@ export async function readProgress(dir, rule = {}, since = null) {
   const ksd = find(/su\.ksd$/i), artemis = find(/^saveg\.dat$/i), reallive = find(/^read\.sav$/i);
   if (ksd) {
     const flags = ksdPairs(decodeKsd(await readFile(ksd)));
-    for (const [name, c] of routes) if (c.done && truthy(flags.get(c.done))) r.done.push(name);
+    for (const [name, c] of routes) {
+      if (c.done && truthy(flags.get(c.done))) r.done.push(name);
+      else if (c.started && truthy(flags.get(c.started))) r.started.push(name);
+    }
     stage([...new Set([...flags.keys()].map((k) => k.match(/^(\w+)\.(?:txt|ks)\*/)?.[1]).filter(Boolean))]);
     r.complete = Boolean(rule.complete) && truthy(flags.get(rule.complete));
     if (rule.scripts) {

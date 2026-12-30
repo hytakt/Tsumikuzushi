@@ -2,7 +2,7 @@
   "v19829": {"complete": "allclear", "routes": {"都": {"done": "cf_my"}}},
   "v21668": {"complete": "allclear", "routes": {"天": {"done": "cf_sr"}}},
   "v23740": {"complete": "allclear", "routes": {"春風": {"done": "cf_hk"}}},
-  "v26523": {"complete": "allclear", "routes": {}},
+  "v26523": {"complete": "allclear", "routes": {"前半": {"done": "d15.txt*start"}, "TRUE": {"started": "d15.txt*start", "done": "clear"}}},
   "v22899": {"routes": {"ヒナミ": {"done": "hinamiclear"}, "美岬": {"done": "misakiclear"}, "奈々瀬": {"done": "nanaseclear"}, "TRUE": {"done": "fuminoclear"}}, "common": "^01_c_"},
   "v31055": {"routes": {"千咲都": {"done": "chisatoclear"}, "妙花": {"done": "taekaclear"}, "ノア": {"done": "noahclear"}, "グランド": {"started": "d05_g"}, "姫瑠": {"started": "d06_"}}},
   "v57": {"scripts": "^scenario/cap\\d+/([^/]+)\\.ks$", "routes": {"さち": {"script": "end_sachi"}, "灯花": {"script": "end_touka"}, "夏咲": {"script": "end_natumi"}, "璃々子": {"script": "end_ririko"}}},

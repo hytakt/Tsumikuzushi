@@ -233,16 +233,18 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
   async function syncProgress() {
     if (syncing || !store.setting('read_saves', true)) return;
     syncing = true;
+    const rules = JSON.stringify(RULES), renew = store.setting('progress_rules') !== rules; // 読み取り方が増えたら、同じセーブも読み直す
     try {
       for (const g of store.all("SELECT id, vndb_id, exe_paths, progress FROM games WHERE exe_paths <> ''")) {
         const was = g.progress ? JSON.parse(g.progress) : null;
-        const since = was?.routes ? was.savedAt : null; // 古い版の記録は読み直す
+        const since = was?.routes && !renew ? was.savedAt : null; // 古い版の記録は読み直す
         const dirs = new Set(g.exe_paths.split(/\r?\n/).map((p) => p.trim().replace(/^"|"$/g, '')).filter(Boolean).map((p) => dirname(p)));
         for (const dir of dirs) {
           try { const p = await readProgress(dir, RULES[g.vndb_id], since); if (p) { store.applyProgress(g.id, p); break; } }
           catch (e) { console.error(`セーブデータを読めませんでした（${dir}）:`, e.message); }
         }
       }
+      if (renew) store.setSetting('progress_rules', rules);
     } finally { syncing = false; }
   }
 
