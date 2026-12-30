@@ -8,6 +8,7 @@
 - **再開メモ**：次に起動したときの自分への伝言
 - **VNDB取り込み**：作品名で検索し、表紙・ブランド・キャラクターを登録
 - **プレイ時間**：登録したexeの起動を検知して自動計測（Windowsのみ）。タイマーと手入力もあり
+- **進み具合**：対応エンジンのセーブデータを読み、クリアと既読率を自動で反映
 - **まとめ**：月別プレイ時間、購入とコンプの推移、消化ペース、年間の一覧
 - **ネタバレ防止**：指定したルート名を、攻略を始めるまで伏せる
 
@@ -60,6 +61,7 @@ npm test
 | `src/watcher.mjs`, `scripts/watch.ps1` | ゲーム起動の検知 |
 | `src/detect.mjs`, `src/scanner.mjs`, `scripts/scan.ps1` | PC内のゲーム探しと自動登録 |
 | `presets/routes.json` | 攻略情報を調べて作ったルート案（VNDBのIDごと） |
+| `src/saves.mjs`, `presets/progress.json` | セーブデータからの進み具合の読み取り（吉里吉里・Artemis・RealLive） |
 | `src/vndb.mjs` | VNDB API |
 | `src/stats.mjs` | 集計 |
 | `public/` | 画面（ビルドなし） |

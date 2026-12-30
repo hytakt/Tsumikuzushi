@@ -15,7 +15,7 @@ import { createWatcher } from './watcher.mjs';
 const PUBLIC = fileURLToPath(new URL('../public/', import.meta.url));
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' };
 const CSP = "default-src 'self'; img-src 'self' https://*.vndb.org data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'";
-const SETTINGS = { spoiler_guard: true, blur_nsfw: true, auto_scan: true };
+const SETTINGS = { spoiler_guard: true, blur_nsfw: true, auto_scan: true, read_saves: true };
 
 // 画面は起動時に読み込む。更新しても、動いている本体と画面の版がずれないようにするため
 const assets = () => new Map(readdirSync(PUBLIC).map((f) => [f, readFileSync(join(PUBLIC, f))]));

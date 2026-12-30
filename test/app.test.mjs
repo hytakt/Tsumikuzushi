@@ -269,3 +269,44 @@ test('版表記や副題の違いを同じ作品とみなし、続編は区別�
   assert.ok(isSame('星降る丘', { names: ['星降る丘 -What is star-'] }));
   assert.ok(!isSame('星降る丘', { names: ['星降る丘2 -Next-'] }));
 });
+
+const ksd = async (text) => { const { deflateSync } = await import('node:zlib'); const z = deflateSync(Buffer.from(text, 'utf16le')); return Buffer.concat([Buffer.from([0xfe, 0xfe, 2, 0xff, 0xfe]), Buffer.alloc(16), z]); };
+
+test('吉里吉里のセーブ：クリアを一度だけ反映し、手で戻した内容を上書きしない', async () => {
+  const { readProgress } = await import('../src/saves.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'krkr-')); mkdirSync(join(dir, 'savedata'));
+  writeFileSync(join(dir, 'savedata', 'datasu.ksd'), await ksd('(const) %[\n "cf_a" => 1,\n "cf_b" => void,\n "allclear" => 0\n]'));
+  const rule = { complete: 'allclear', routes: { あかり: { done: 'cf_a' }, しおり: { done: 'cf_b' } } };
+  const p = await readProgress(dir, rule);
+  assert.deepEqual([p.done, p.complete], [['あかり'], false]);
+  assert.equal(await readProgress(dir, rule, p.savedAt), null);
+  const s = openStore(':memory:');
+  const g = s.createGame({ title: 'A', routes: [{ name: '星野 あかり' }, { name: '月島 しおり' }] }, { routes_state: 'preset' });
+  s.applyProgress(g, p);
+  const r = one(s, g).routes;
+  assert.deepEqual(r.map((x) => [x.status, x.cleared_on]), [['done', null], ['todo', null]]);
+  s.updateRoute(r[0].id, { status: 'todo' });
+  s.applyProgress(g, p);
+  assert.equal(one(s, g).routes[0].status, 'todo');
+  s.applyProgress(g, { ...p, complete: true });
+  assert.deepEqual([one(s, g).status, one(s, g).routes_state], ['complete', 'ok']);
+});
+
+test('RealLiveのセーブ：既読率を計算し、形式が違えば数字を出さない', async () => {
+  const { readProgress } = await import('../src/saves.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'rl-')); mkdirSync(join(dir, 'savedata'));
+  const seen = Buffer.alloc(80016); seen.writeUInt32LE(80000, 8); seen.writeUInt32LE(16, 12); seen.writeUInt32LE(10, 80012);
+  writeFileSync(join(dir, 'SEEN.TXT'), seen);
+  const sav = Buffer.alloc(8 + 144 + 40000 + 2); sav.writeUInt32LE(144, 0); sav.writeUInt32LE(2, 152 + 4); sav[40152] = 0b11111; sav[40153] = 0xfc;
+  writeFileSync(join(dir, 'savedata', 'read.sav'), sav);
+  assert.equal((await readProgress(dir)).percent, 50);
+  seen.writeUInt32LE(99, 80012); writeFileSync(join(dir, 'SEEN.TXT'), seen);
+  assert.equal((await readProgress(dir)).percent, null);
+});
+
+test('CLANNADのように題名が設定ファイルにあるゲームを見つける', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'cap-')), d = join(home, 'KEY', 'X_FV'); mkdirSync(d, { recursive: true });
+  writeFileSync(join(d, 'REALLIVE.EXE'), ''); writeFileSync(join(d, 'SEEN.TXT'), ''); writeFileSync(join(d, 'GAMEEXE.INI'), '#CAPTION="HOSHI [Full Voice]"\r\n');
+  const [g] = await findGames({ home });
+  assert.equal(usefulNames(g.names)[0], 'HOSHI');
+});

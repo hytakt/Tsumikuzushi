@@ -132,6 +132,8 @@ export function openStore(file) {
   if (!db.prepare('PRAGMA table_info(games)').all().some((c) => c.name === 'routes_state'))
     db.exec("ALTER TABLE games ADD COLUMN routes_state TEXT NOT NULL DEFAULT 'ok'; ALTER TABLE games ADD COLUMN routes_source TEXT; UPDATE games SET routes_state = 'auto' WHERE vndb_id IS NOT NULL AND id IN (SELECT game_id FROM found_games WHERE state = 'added');");
 
+  if (!db.prepare('PRAGMA table_info(games)').all().some((c) => c.name === 'progress')) db.exec('ALTER TABLE games ADD COLUMN progress TEXT;');
+
   const all = (sql, ...p) => db.prepare(sql).all(...p);
   const get = (sql, ...p) => db.prepare(sql).get(...p);
   const run = (sql, ...p) => db.prepare(sql).run(...p);
@@ -203,6 +205,29 @@ export function openStore(file) {
         if (note) run("UPDATE games SET order_note = ? WHERE id = ? AND order_note = ''", note, gameId);
       });
     },
+    // セーブデータで分かった分だけ進める。戻すことはなく、同じ印は一度しか使わないので手で直した内容を上書きしない
+    applyProgress(gameId, p) {
+      tx(() => {
+        const game = need('games', gameId, '作品'), old = game.progress ? JSON.parse(game.progress) : null;
+        const applied = new Set(old?.applied ?? []);
+        const on = old ? localDate(new Date(p.savedAt)) : null; // 初回は、いつクリアしたか分からない
+        const once = (key, fn) => { if (!applied.has(key)) { applied.add(key); fn(); } };
+        const match = (name) => all('SELECT * FROM routes WHERE game_id = ?', gameId).filter((r) => r.name.includes(name));
+        for (const n of p.started) for (const r of match(n)) once(`s:${n}`, () => { if (r.status === 'todo') update('routes', r.id, { status: 'doing' }); });
+        for (const n of p.done) { const hit = match(n); if (hit.length === 1) once(`d:${n}`, () => { if (hit[0].status !== 'done') update('routes', hit[0].id, { status: 'done', cleared_on: on }); }); }
+        if (p.complete) once('complete', () => {
+          run("UPDATE routes SET status = 'done', cleared_on = COALESCE(cleared_on, ?) WHERE game_id = ? AND status <> 'done'", on, gameId);
+          update('games', gameId, { routes_state: 'ok' });
+          if (game.status !== 'complete') update('games', gameId, { status: 'complete', completed_on: on });
+        });
+        const played = get('SELECT COALESCE(SUM(seconds), 0) AS n, MAX(started_at) AS last FROM play_sessions WHERE game_id = ?', gameId);
+        const row = { progress: JSON.stringify({ savedAt: p.savedAt, percent: p.percent, applied: [...applied] }) };
+        if (p.playSeconds) row.past_seconds = Math.max(0, p.playSeconds - played.n, played.n ? 0 : game.past_seconds);
+        if (!game.past_last || game.past_last < p.savedAt) row.past_last = p.savedAt;
+        update('games', gameId, row);
+        if (p.done.length) syncGameStatus(gameId);
+      });
+    },
     confirmRoutes(ids) { tx(() => { for (const id of ids.map(Number)) { need('games', id, '作品'); run("UPDATE games SET routes_state = 'ok' WHERE id = ?", id); if (store.game(id).status !== 'complete') syncGameStatus(id); } }); },
 
     db, all, get,
@@ -213,9 +238,9 @@ export function openStore(file) {
       const routes = Map.groupBy(
         all('SELECT * FROM routes ORDER BY position, id').map((r) => ({ ...r, requires: (deps.get(r.id) ?? []).map((d) => d.requires_id) })),
         (r) => r.game_id);
-      return all(`SELECT g.*, COALESCE(s.total, 0) + g.past_seconds AS total_seconds, COALESCE(s.last, g.past_last) AS last_played
+      return all(`SELECT g.*, COALESCE(s.total, 0) + g.past_seconds AS total_seconds, MAX(COALESCE(s.last, ''), COALESCE(g.past_last, '')) AS last_played
         FROM games g LEFT JOIN (SELECT game_id, SUM(seconds) AS total, MAX(started_at) AS last FROM play_sessions GROUP BY game_id) s
-        ON s.game_id = g.id ORDER BY g.id DESC`).map((g) => ({ ...g, routes: routes.get(g.id) ?? [] }));
+        ON s.game_id = g.id ORDER BY g.id DESC`).map((g) => ({ ...g, last_played: g.last_played || null, progress: g.progress ? JSON.parse(g.progress) : null, routes: routes.get(g.id) ?? [] }));
     },
     game: (id) => need('games', id, '作品'),
 
@@ -244,6 +269,7 @@ export function openStore(file) {
       run(`INSERT INTO found_games (dir, path, names, exes, engine, past, suggestions, state, game_id) VALUES (?,?,?,?,?,?,?,?,?)
         ON CONFLICT(dir) DO UPDATE SET names = excluded.names, exes = excluded.exes, engine = excluded.engine, past = excluded.past, suggestions = excluded.suggestions, state = excluded.state, game_id = excluded.game_id`, dir, path, names, exes, engine, past, suggestions, state, game_id ?? null);
     },
+    forgetPending(keep) { for (const f of all("SELECT dir FROM found_games WHERE state IN ('pending', 'maybe', 'trial')")) if (!keep.has(f.dir)) run('DELETE FROM found_games WHERE dir = ?', f.dir); },
     markFound(dir, state, gameId) { run('UPDATE found_games SET state = ?, game_id = ? WHERE dir = ?', state, gameId, dir); },
     // まとめて変更。過去にコンプした作品は日付が分からないので空のままにし、年間集計に混ぜない
     bulkStatus(ids, status) {

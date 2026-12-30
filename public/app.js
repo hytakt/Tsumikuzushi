@@ -25,6 +25,12 @@ const today = () => new Date().toLocaleDateString('sv-SE');
 const game = (id) => state.games.find((g) => g.id === Number(id));
 const tentative = (g) => g.routes.length > 0 && g.routes_state !== 'ok';
 const rate = (g) => (g.routes.length && !tentative(g) ? Math.round((g.routes.filter((r) => r.status === 'done').length / g.routes.length) * 100) : null);
+// 既読率が読めた作品はその値、読めない作品はVNDBの平均プレイ時間からの目安
+function progressText(g) {
+  if (g.progress?.percent != null) return `既読 ${g.progress.percent < 1 ? '1%未満' : `${Math.floor(g.progress.percent)}%`}`;
+  if (g.status === 'complete' || !g.total_seconds || !g.length_minutes) return '';
+  return `時間の目安で約${Math.max(1, Math.min(99, Math.round(g.total_seconds / 60 / g.length_minutes * 100)))}%`;
+}
 const routeIn = (g, id) => g.routes.find((r) => r.id === id);
 const locked = (g, r) => r.status !== 'done' && r.requires.some((id) => routeIn(g, id)?.status !== 'done');
 const masked = (r) => state.settings.spoiler_guard && r.spoiler && r.status === 'todo' && !ui.revealed.has(r.id);
@@ -71,7 +77,7 @@ function library() {
   const playing = state.games.filter((g) => g.status === 'playing').sort((a, b) => (b.last_played ?? '').localeCompare(a.last_played ?? ''));
   const count = (s) => state.games.filter((g) => s === 'all' || g.status === s).length;
   return `${playing.length ? `<section><h2>続きから</h2><div class="continue">${playing.slice(0, 4).map((g) => `<article class="slot"><a href="#/game/${g.id}" tabindex="-1" aria-hidden="true">${cover(g, false)}</a><div>
-      <h3><a href="#/game/${g.id}">${esc(g.title)}</a></h3><p class="sub num">${g.last_played ? `最終プレイ ${day(g.last_played)}・` : ''}${hours(g.total_seconds)}${rate(g) === null ? '' : `・達成率 ${rate(g)}%`}</p>${message(g)}</div></article>`).join('')}</div></section>` : ''}
+      <h3><a href="#/game/${g.id}">${esc(g.title)}</a></h3><p class="sub num">${g.last_played ? `最終プレイ ${day(g.last_played)}・` : ''}${hours(g.total_seconds)}${rate(g) === null ? '' : `・達成率 ${rate(g)}%`}${progressText(g) ? `・${progressText(g)}` : ''}</p>${message(g)}</div></article>`).join('')}</div></section>` : ''}
   <section><h2>本棚</h2><div class="tools"><div class="tabs">${Object.entries({ all: 'すべて', ...STATUS }).map(([k, l]) => `<button data-act="tab" data-v="${k}" aria-pressed="${ui.tab === k}">${l} <span class="num">${count(k)}</span></button>`).join('')}</div>
     <input type="search" id="q" placeholder="タイトル・ブランドで探す" aria-label="タイトル・ブランドで探す" value="${esc(ui.q)}">
     <select id="sort" aria-label="並び順">${options({ recent: '最近遊んだ順', added: '追加した順', purchased: '長く積んでいる順', rate: '達成率が高い順', score: '点数が高い順', title: 'タイトル順' }, ui.sort)}</select><button data-act="pick" aria-pressed="${ui.picking}">${ui.picking ? '選択をやめる' : 'まとめて変更'}</button></div>
@@ -87,7 +93,7 @@ function shelf() {
   };
   const list = state.games.filter((g) => (ui.tab === 'all' || g.status === ui.tab) && (!q || `${g.title}\n${g.brand}`.toLowerCase().includes(q))).sort(sorts[ui.sort]);
   if (!list.length) return '<p class="empty">条件に合う作品はありません。</p>';
-  return `<div class="grid">${list.map((g) => `<a class="game ${ui.picked.has(g.id) ? 'picked' : ''}" data-pick="${g.id}" href="#/game/${g.id}">${cover(g)}${bar(g)}<b>${esc(g.title)}</b><span class="sub">${esc(g.brand)}</span><span class="sub num">${[tentative(g) ? `仮 ${g.routes.length}ルート` : rate(g) === null ? '' : `${g.routes.filter((r) => r.status === 'done').length}/${g.routes.length}ルート`, g.total_seconds ? hours(g.total_seconds) : '', g.score === null ? '' : `${g.score}点`].filter(Boolean).join('・')}</span></a>`).join('')}</div>`;
+  return `<div class="grid">${list.map((g) => `<a class="game ${ui.picked.has(g.id) ? 'picked' : ''}" data-pick="${g.id}" href="#/game/${g.id}">${cover(g)}${bar(g)}<b>${esc(g.title)}</b><span class="sub">${esc(g.brand)}</span><span class="sub num">${[tentative(g) ? `仮 ${g.routes.length}ルート` : rate(g) === null ? '' : `${g.routes.filter((r) => r.status === 'done').length}/${g.routes.length}ルート`, g.progress?.percent != null ? progressText(g) : '', g.total_seconds ? hours(g.total_seconds) : '', g.score === null ? '' : `${g.score}点`].filter(Boolean).join('・')}</span></a>`).join('')}</div>`;
 }
 
 /* ---------- 作品 ---------- */
@@ -114,7 +120,7 @@ async function gamePage(id) {
   if (!g) return '<p class="empty">この作品は見つかりませんでした。<a href="#/">本棚に戻る</a></p>';
   const sessions = await api('GET', `/games/${g.id}/sessions`);
   const on = state.running.find((s) => s.game_id === g.id);
-  const facts = [['購入', [g.purchased_on && day(`${g.purchased_on}T00:00`), g.store, { dl: 'DL版', package: 'パッケージ版' }[g.format]].filter(Boolean).join('・')], ['発売', g.released], ['使い始める前', g.past_seconds ? `${hours(g.past_seconds)}（Windowsの履歴から）` : ''], ['プレイ時間', hours(g.total_seconds) + (g.length_minutes ? ` / 目安 ${hours(g.length_minutes * 60)}` : '')], ['コンプ', g.completed_on && day(`${g.completed_on}T00:00`)], ['点数', g.score === null ? '' : `${g.score}点`]].filter(([, v]) => v);
+  const facts = [['購入', [g.purchased_on && day(`${g.purchased_on}T00:00`), g.store, { dl: 'DL版', package: 'パッケージ版' }[g.format]].filter(Boolean).join('・')], ['発売', g.released], ['使い始める前', g.past_seconds ? `${hours(g.past_seconds)}（ゲームやWindowsの記録から）` : ''], ['進み具合', progressText(g)], ['最後のセーブ', g.progress ? day(g.progress.savedAt) : ''], ['プレイ時間', hours(g.total_seconds) + (g.length_minutes ? ` / 目安 ${hours(g.length_minutes * 60)}` : '')], ['コンプ', g.completed_on && day(`${g.completed_on}T00:00`)], ['点数', g.score === null ? '' : `${g.score}点`]].filter(([, v]) => v);
   return `<section class="head"><div>${cover(g, false)}</div><div class="stack" style="align-content:start">
       <div><h1>${esc(g.title)}</h1><p class="sub">${esc(g.brand)}${g.vndb_id ? ` <a href="https://vndb.org/${esc(g.vndb_id)}" target="_blank" rel="noreferrer">VNDB</a>` : ''}</p></div>
       <div class="row"><select data-game-status aria-label="状態" style="width:auto">${options(STATUS, g.status)}</select>
@@ -166,6 +172,7 @@ function settingsPage() {
     <label class="check"><input type="checkbox" data-setting="spoiler_guard" ${s.spoiler_guard ? 'checked' : ''}>ネタバレ指定のルートは、攻略を始めるまで名前を伏せる</label>
     <label class="check"><input type="checkbox" data-setting="blur_nsfw" ${s.blur_nsfw ? 'checked' : ''}>過激な表紙をぼかす</label></section>
     <section class="stack"><h2>自動取り込み</h2><label class="check"><input type="checkbox" data-setting="auto_scan" ${s.auto_scan ? 'checked' : ''}>PCの中のゲームを1日1回探し、知らないゲームを起動したときも登録する</label><p class="sub">ゲームと判断したものの名前だけをVNDBに送って照合します。</p></section>
+    <section class="stack"><h2>進み具合の自動反映</h2><label class="check"><input type="checkbox" data-setting="read_saves" ${s.read_saves ? 'checked' : ''}>ゲームのセーブデータを読み、クリアと既読率を反映する</label><p class="sub">読むだけで、セーブデータは変更しません。対応していないゲームは、時間の目安だけを出します。</p></section>
     <section class="stack"><h2>プレイ時間の自動計測</h2><p>${WATCH[state.watcher]}</p></section>
     <section class="stack"><h2>スマホから見る</h2>${state.lan.length ? `<p>同じWi-Fiにつないだスマホで、次のURLを開いてください。URLを知っている人は記録を見たり変えたりできます。</p>${state.lan.map((u) => `<code style="overflow-wrap:anywhere">${esc(u)}</code>`).join('')}` : '<p>PCで <code>start-lan.bat</code> から起動すると、PCで開いたこの画面にスマホ用のURLが出ます。</p>'}</section>
     <section class="stack"><h2>バックアップ</h2><p>記録はこのPCの <code>data</code> フォルダにだけ保存され、GitHubには上がりません。表紙画像は書き出しに含まれません。</p><div class="row"><button data-act="export">書き出す</button><button data-act="import">読み込む</button><input type="file" id="file" accept=".json" hidden></div></section>`;
@@ -199,7 +206,7 @@ async function refresh() { await load(); await render(); }
 let ticks = 0;
 setInterval(async () => {
   if (document.hidden || !state || (++ticks % 5 && !busy())) return;
-  const sig = () => JSON.stringify([state.running.map((s) => s.id), state.watcher, state.scan, state.games.length]);
+  const sig = () => JSON.stringify([state.running.map((s) => s.id), state.watcher, state.scan, state.games.map((g) => [g.status, g.progress?.savedAt])]);
   const before = sig();
   try { await load(); } catch { return; }
   if (sig() !== before && !$('#dlg').open && document.activeElement?.id !== 'q' && !ui.picking) render(); else nowBar();

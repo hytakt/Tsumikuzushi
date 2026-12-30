@@ -1,5 +1,5 @@
 // PC上のフォルダから、ノベルゲームらしいものを見分ける（ネットワークは使わない）
-import { readdir, stat } from 'node:fs/promises';
+import { readFile, readdir, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 const ENGINES = [
@@ -23,6 +23,11 @@ export async function detect(dir) {
 }
 const hasYpf = async (d) => { try { return (await readdir(d)).some((n) => /\.ypf$/i.test(n)); } catch { return false; } };
 
+// RealLive は設定ファイルに作品名が書いてある
+async function caption(dir) {
+  try { return new TextDecoder('shift_jis').decode(await readFile(join(dir, 'GAMEEXE.INI')).catch(() => readFile(join(dir, 'Gameexe.ini')))).match(/^#CAPTION\s*=\s*"([^"]+)"/m)?.[1] ?? null; } catch { return null; }
+}
+
 async function bySize(exes) {
   const sized = await Promise.all(exes.map(async (p) => [p, (await stat(p).catch(() => null))?.size ?? 0]));
   return sized.sort((a, b) => b[1] - a[1]).map(([p]) => p);
@@ -32,7 +37,7 @@ const TRIAL = /体験版|trial|お試し/i;
 const EDITION = /(ダウンロード|DL|パッケージ|通常|初回限定|初回|限定|豪華限定|豪華|特装|完全生産限定|廉価|普及|DVD|CD|Windows\s*\d*\s*(対応)?|Win\d+(対応)?)\s*版|full\s*voice(d)?\s*(edition|版)?|フルボイス版|\bremaster(ed)?(\s*\d[\d.]*)?|リマスター版?|(windows\s*)?\d+\s*対応|\b(ver|version)\.?\s*\d[\d.]*|(を|の)?(起動|プレイ|アンインストール)(する)?$|ショートカット|for windows/gi;
 export const cleanTitle = (s) => String(s ?? '').normalize('NFKC').replace(EDITION, ' ').replace(/[\[(【<][\s・\-]*[\])】>]/g, ' ').replace(/\s*-\s*$/, '').replace(/\s+/g, ' ').trim();
 export const normalize = (s) => String(s ?? '').normalize('NFKC').toLowerCase().replace(/[\p{P}\p{S}\s]/gu, '');
-const MEANINGLESS = /kirikiri|吉里吉里|scripting platform|engine|ethornell|application|アプリケーション|^(game|start|main|launcher|bgi|cs2|data|bin|www|play|win|nw|boot|project\d*|readme|マニュアル|マニュアルを読む|games?|download(s)?|desktop)$|^[a-z]+_\d+\w*$/i;
+const MEANINGLESS = /kirikiri|吉里吉里|reallive|siglus|scripting platform|engine|ethornell|application|アプリケーション|^(game|start|main|launcher|bgi|cs2|data|bin|www|play|win|nw|boot|project\d*|readme|マニュアル|マニュアルを読む|games?|download(s)?|desktop)$|^[a-z]+_\d+\w*$/i;
 export const usefulNames = (names) => {
   const seen = new Set();
   return names.map(cleanTitle).filter((n) => { const k = normalize(n); if (k.length < 2 || MEANINGLESS.test(n) || seen.has(k)) return false; seen.add(k); return true; });
@@ -81,7 +86,8 @@ export async function findGames(raw, { limit = 40000 } = {}) {
     const d = await detect(dir);
     if (!d) return;
     const h = hints.get(k), dmm = h?.sources.has('dmm');
-    if (d.exes.length && (d.engine || h)) { found.set(k, { dir, engine: d.engine, exes: d.exes, names: h?.names ?? [], strong: Boolean(d.engine || dmm) }); if (d.engine) return; }
+    if (/update|updater|patch|パッチ/i.test(basename(dir)) || /update/i.test(basename(dirname(dir)))) return;
+    if (d.exes.length && (d.engine || h)) { found.set(k, { dir, engine: d.engine, exes: d.exes, names: [await caption(dir), ...(h?.names ?? [])].filter(Boolean), strong: Boolean(d.engine || dmm) }); if (d.engine) return; }
     if (depth <= 0) return;
     for (const c of d.dirs) if (!SKIP_DIR.test(basename(c))) await visit(c, depth - 1, false);
   }

@@ -5,11 +5,13 @@ import { fileURLToPath } from 'node:url';
 import { InputError } from './db.mjs';
 import { detect, findGames, normalize, usefulNames } from './detect.mjs';
 import { routeCandidates } from './vndb.mjs';
+import { readProgress } from './saves.mjs';
 import { parseExePaths } from './watcher.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../scripts/scan.ps1', import.meta.url));
 const DAY = 86400000;
 const PRESETS = JSON.parse(readFileSync(new URL('../presets/routes.json', import.meta.url), 'utf8'));
+const RULES = JSON.parse(readFileSync(new URL('../presets/progress.json', import.meta.url), 'utf8'));
 
 function powershell(args, input = '') {
   return new Promise((resolve, reject) => {
@@ -94,11 +96,28 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
     for (const name of JSON.parse(row.names).slice(0, 4)) {
       const hits = await vndb.search(name);
       await sleep();
-      const exact = hits.filter((h) => isSame(name, h));
+      const full = hits.filter((h) => h.names.some((t) => normalize(t) === normalize(name)));
+      const exact = full.length === 1 ? full : hits.filter((h) => isSame(name, h));
       if (exact.length === 1) { await register(row, exact[0]); await sleep(); return; }
       for (const h of [...exact, ...hits.slice(0, 4)]) if (suggestions.size < 5) suggestions.set(h.vndb_id, h);
     }
     store.saveFound({ ...row, state: 'pending', suggestions: JSON.stringify([...suggestions.values()]) });
+  }
+
+  let syncing = false;
+  async function syncProgress() {
+    if (syncing || !store.setting('read_saves', true)) return;
+    syncing = true;
+    try {
+      for (const g of store.all("SELECT id, vndb_id, exe_paths, progress FROM games WHERE exe_paths <> ''")) {
+        const since = g.progress ? JSON.parse(g.progress).savedAt : null;
+        const dirs = new Set(g.exe_paths.split(/\r?\n/).map((p) => p.trim().replace(/^"|"$/g, '')).filter(Boolean).map((p) => dirname(p)));
+        for (const dir of dirs) {
+          try { const p = await readProgress(dir, RULES[g.vndb_id], since); if (p) { store.applyProgress(g.id, p); break; } }
+          catch (e) { console.error(`セーブデータを読めませんでした（${dir}）:`, e.message); }
+        }
+      }
+    } finally { syncing = false; }
   }
 
   // VNDBへの問い合わせは必ず1件ずつ行う
@@ -113,15 +132,16 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
       const names = await Promise.resolve(probe.versions(items.map((i) => i.exes[0]))).catch(() => []);
       const byPath = new Map(names.map((v) => [v.path.toLowerCase(), v]));
       for (const i of items) { const v = byPath.get(i.exes[0].toLowerCase()); i.names = usefulNames([...i.names, v?.product, v?.description, i.folder]); }
+      store.forgetPending(new Set(items.map((i) => i.dir.toLowerCase())));
       const dirs = items.map(record).filter(Boolean);
       Object.assign(status, { phase: 'matching', total: dirs.length });
       for (const d of dirs) { await enqueue(() => identify(d)); status.done++; }
       store.setSetting('last_scan', new Date().toISOString());
-      store.setSetting('match_rule', 2);
+      store.setSetting('match_rule', 3);
     } catch (e) {
       if (!(e instanceof InputError)) console.error('ゲームの検索エラー:', e);
       status.error = e.message;
-    } finally { scanning = false; status.phase = 'idle'; }
+    } finally { scanning = false; status.phase = 'idle'; await syncProgress(); }
   }
 
   // 起動中の未登録プログラムがノベルゲームなら、その場で登録する
@@ -139,10 +159,10 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
   }
 
   const need = (id) => { const r = store.get('SELECT rowid AS id, * FROM found_games WHERE rowid = ?', id); if (!r) throw Object.assign(new InputError('候補が見つかりません'), { status: 404 }); return r; };
-  let timer;
+  let timer, saveTimer;
   return {
     status: () => ({ ...status, last: store.setting('last_scan'), waiting: store.get("SELECT COUNT(*) AS n FROM found_games WHERE state = 'pending'").n }),
-    run, consider,
+    run, consider, syncProgress,
     list: () => store.all("SELECT rowid AS id, * FROM found_games WHERE state IN ('pending', 'maybe', 'trial') ORDER BY state DESC, path").map((r) => ({ id: r.id, path: r.path, engine: r.engine, state: r.state, names: JSON.parse(r.names), suggestions: JSON.parse(r.suggestions) })),
     accept: (id, vndbId) => enqueue(async () => ({ id: await register(need(id), await vndb.vn(vndbId ?? '')) })),
     // VNDBに無い作品は、見つけた名前のまま登録する
@@ -156,11 +176,12 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
     ignore: (id) => store.markFound(need(id).dir, 'ignored', null),
     start() {
       applyPresets();
+      syncProgress(); saveTimer = setInterval(syncProgress, 60000); saveTimer.unref();
       if (status.phase === 'unsupported') return;
       enqueue(refreshAuto).catch((e) => console.error('ルートの更新エラー:', e.message));
-      const due = () => { const last = store.setting('last_scan'); if (store.setting('auto_scan', true) && (!last || Date.now() - new Date(last) > DAY || store.setting('match_rule') !== 2)) run(); };
+      const due = () => { const last = store.setting('last_scan'); if (store.setting('auto_scan', true) && (!last || Date.now() - new Date(last) > DAY || store.setting('match_rule') !== 3)) run(); };
       due(); timer = setInterval(due, 3600000); timer.unref();
     },
-    stop: () => clearInterval(timer),
+    stop: () => { clearInterval(timer); clearInterval(saveTimer); },
   };
 }
