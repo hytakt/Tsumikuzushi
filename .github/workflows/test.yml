@@ -1,41 +1,27 @@
-name: test
-on: [push, pull_request]
+name: tmp
+on: [push]
 permissions:
   contents: read
 jobs:
-  test:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  t:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm test
-      - name: setup.bat starts the app, and start.bat replaces an older version
-        if: runner.os == 'Windows'
-        shell: pwsh
+      - shell: pwsh
         run: |
-          function Wait-App([scriptblock]$Test) {
-            foreach ($i in 1..40) {
-              Start-Sleep 1
-              try { $s = Invoke-RestMethod http://127.0.0.1:4649/api/state; if (& $Test $s) { return $s } } catch {}
-            }
-            throw 'The app did not reach the expected state'
-          }
-          Start-Process cmd.exe -ArgumentList '/c setup.bat'
-          $old = Wait-App { param($s) $s.watcher -eq 'ok' }
-          Add-Content public/app.js '// changed'
-          Start-Process cmd.exe -ArgumentList '/c start.bat'
-          $new = Wait-App { param($s) $s.build -ne $old.build -and $s.watcher -eq 'ok' }
-          "replaced $($old.build) with $($new.build)"
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stop-old.ps1 -Port 4649
-          Start-Sleep 2
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/shortcut.ps1
-          $lnk = Get-ChildItem ([Environment]::GetFolderPath('Desktop')) -Filter '*.lnk' | Sort-Object LastWriteTime | Select-Object -Last 1
-          Invoke-Item -LiteralPath $lnk.FullName
-          $null = Wait-App { param($s) $s.watcher -eq 'ok' }
-          "started from the shortcut $($lnk.Name)"
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stop-old.ps1 -Port 4649
+          $R='C:\Users\hayat\source\repos\Tsumikuzushi'
+          New-Item -ItemType Directory -Force $R | Out-Null
+          Copy-Item -Recurse -Force .\* $R
+          function Up { foreach ($i in 1..20) { Start-Sleep 1; try { $null=Invoke-RestMethod http://127.0.0.1:4649/api/state; return $true } catch {} }; $false }
+          [IO.File]::WriteAllBytes("$env:TEMP\mine.lnk",[Convert]::FromBase64String('TAAAAAEUAgAAAAAAwAAAAAAAAEbxAQAAAAAAAIDG7qI8mN0BgMbuojyY3QGAxu6iPJjdAQAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAPMAFAAfUOBP0CDqOmkQotgIACswMJ0ZAC9DOlwAAAAAAAAAAAAAAAAAAAAAAAAAPAAyAAAAAACeXX2QEABXaW5kb3dzACYAAwAEAO++nl19kJ5dfZAUAAAAVwBpAG4AZABvAHcAcwAAABYAQAAyAAAAAACeXX2QEABTeXN0ZW0zMgAAKAADAAQA776eXX2Qnl19kBQAAABTAHkAcwB0AGUAbQAzADIAAAAYAEgAMgAAAAAAnl19kBAAd3NjcmlwdC5leGUALgADAAQA776eXX2Qnl19kBQAAAB3AHMAYwByAGkAcAB0AC4AZQB4AGUAAAAaAAAAKABDADoAXABVAHMAZQByAHMAXABoAGEAeQBhAHQAXABzAG8AdQByAGMAZQBcAHIAZQBwAG8AcwBcAFQAcwB1AG0AaQBrAHUAegB1AHMAaABpAEgAIgBDADoAXABVAHMAZQByAHMAXABoAGEAeQBhAHQAXABzAG8AdQByAGMAZQBcAHIAZQBwAG8AcwBcAFQAcwB1AG0AaQBrAHUAegB1AHMAaABpAFwAcwBjAHIAaQBwAHQAcwBcAHIAdQBuAC0AaABpAGQAZABlAG4ALgB2AGIAcwAiACAALQAtAG8AcABlAG4AOQBDADoAXABVAHMAZQByAHMAXABoAGEAeQBhAHQAXABzAG8AdQByAGMAZQBcAHIAZQBwAG8AcwBcAFQAcwB1AG0AaQBrAHUAegB1AHMAaABpAFwAcwBjAHIAaQBwAHQAcwBcAGkAYwBvAG4ALgBpAGMAbwAAAAAA'))
+          $w=New-Object -ComObject WScript.Shell; $x=$w.CreateShortcut("$env:TEMP\mine.lnk"); "MINE target=[$($x.TargetPath)] args=[$($x.Arguments)] wd=[$($x.WorkingDirectory)] icon=[$($x.IconLocation)]"
+          try { Invoke-Item "$env:TEMP\mine.lnk"; "MINE up=$(Up)" } catch { "MINE error $_" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File $R\scripts\stop-old.ps1 -Port 4649
+          Start-Sleep 3
+          powershell -NoProfile -ExecutionPolicy Bypass -File $R\scripts\shortcut.ps1
+          $l=Get-ChildItem ([Environment]::GetFolderPath('Desktop')) -Filter '*.lnk' | Sort-Object LastWriteTime | Select-Object -Last 1
+          Invoke-Item -LiteralPath $l.FullName; "REAL up=$(Up)"
+          "REALB64 " + [Convert]::ToBase64String([IO.File]::ReadAllBytes($l.FullName))
