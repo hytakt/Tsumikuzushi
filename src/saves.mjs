@@ -52,7 +52,7 @@ export function decodeArtemis(b) {
 
 /* RealLive：SEEN.TXT の全文章数と read.sav の既読印 */
 async function readRealLive(dir, savFile) {
-  const b = await readFile(savFile), base = b.readUInt32LE(0) + 8;
+  const b = await readFile(savFile), base = b.readUInt32LE(0);
   const f = await open(join(dir, 'SEEN.TXT'));
   try {
     const { size } = await f.stat(), head = Buffer.alloc(80000);

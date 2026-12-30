@@ -225,7 +225,7 @@ export function openStore(file) {
         if (p.playSeconds) row.past_seconds = Math.max(0, p.playSeconds - played.n, played.n ? 0 : game.past_seconds);
         if (!game.past_last || game.past_last < p.savedAt) row.past_last = p.savedAt;
         update('games', gameId, row);
-        if (p.done.length) syncGameStatus(gameId);
+        if (p.done.length && all('SELECT status FROM routes WHERE game_id = ?', gameId).every((r) => r.status === 'done')) syncGameStatus(gameId);
       });
     },
     confirmRoutes(ids) { tx(() => { for (const id of ids.map(Number)) { need('games', id, '作品'); run("UPDATE games SET routes_state = 'ok' WHERE id = ?", id); if (store.game(id).status !== 'complete') syncGameStatus(id); } }); },

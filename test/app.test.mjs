@@ -297,7 +297,7 @@ test('RealLiveのセーブ：既読率を計算し、形式が違えば数字を
   const dir = mkdtempSync(join(tmpdir(), 'rl-')); mkdirSync(join(dir, 'savedata'));
   const seen = Buffer.alloc(80016); seen.writeUInt32LE(80000, 8); seen.writeUInt32LE(16, 12); seen.writeUInt32LE(10, 80012);
   writeFileSync(join(dir, 'SEEN.TXT'), seen);
-  const sav = Buffer.alloc(8 + 144 + 40000 + 2); sav.writeUInt32LE(144, 0); sav.writeUInt32LE(2, 152 + 4); sav[40152] = 0b11111; sav[40153] = 0xfc;
+  const sav = Buffer.alloc(152 + 40000 + 2); sav.writeUInt32LE(152, 0); sav.writeUInt32LE(2, 152 + 4); sav[40152] = 0b11111; sav[40153] = 0xfc;
   writeFileSync(join(dir, 'savedata', 'read.sav'), sav);
   assert.equal((await readProgress(dir)).percent, 50);
   seen.writeUInt32LE(99, 80012); writeFileSync(join(dir, 'SEEN.TXT'), seen);
