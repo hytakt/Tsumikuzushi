@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -337,8 +337,10 @@ test('セーブがある作品は一度だけ積みから外す', () => {
   assert.equal(one(s, g).status, 'backlog');
 });
 
-test('エンジン不明でも大きさと名前からゲームを見つけ、ソフトは避ける。深い場所も調べる', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'deep-'));
+test('エンジン不明でも大きさと名前からゲームを見つけ、ソフトは避ける。深い場所も調べる', async (t) => {
+  // Windowsの一時フォルダは検索から除外している AppData の中なので、ここに作る
+  const home = mkdtempSync(join(process.cwd(), 'tmp-deep-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
   const put = (dir, exe, big) => { mkdirSync(join(home, dir), { recursive: true }); writeFileSync(join(home, dir, exe), ''); writeFileSync(join(home, dir, 'd.dat'), Buffer.alloc(big ? 6e7 : 10)); };
   put('OneDrive/デスクトップ/ゲーム/メーカー/冬の約束', 'fuyu.exe', true);
   put('OneDrive/デスクトップ/ゲーム/koi', '恋の選挙.exe', true);
