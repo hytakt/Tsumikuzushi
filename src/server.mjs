@@ -53,11 +53,15 @@ export function createApp({ store, watcher, scanner, vndb, dataDir, lan = false,
   const settings = () => Object.fromEntries(Object.entries(SETTINGS).map(([k, d]) => [k, store.setting(k, d)]));
 
   const routes = [
-    ['GET', '/api/state', ({ local }) => ({ build, lan_mode: lan, games: store.games(), running: store.running(), settings: settings(), watcher: watcher.state(), scan: scanner.status(), lan: local ? lanUrls() : [], now: new Date().toISOString() })],
+    ['GET', '/api/state', ({ local }) => ({ build, lan_mode: lan, games: store.games(), running: store.running(), settings: settings(), watcher: watcher.state(), scan: scanner.status(), queue: store.plans().filter((p) => p.kind === 'queue').map(({ id, title }) => ({ id, title })), lan: local ? lanUrls() : [], now: new Date().toISOString() })],
     ['PATCH', '/api/settings', ({ body }) => { for (const k of Object.keys(SETTINGS)) if (k in body) store.setSetting(k, Boolean(body[k])); }],
     ['POST', '/api/games', ({ body }) => ({ id: store.createGame(body) })],
     ['POST', '/api/games/bulk', ({ body }) => store.bulkStatus(body.ids ?? [], body.status)],
     ['POST', '/api/games/confirm-routes', ({ body }) => store.confirmRoutes(body.ids ?? [])],
+    ['GET', '/api/next', () => scanner.recommendations()],
+    ['POST', '/api/next/refresh', () => { scanner.refreshRecommend(true); }],
+    ['PUT', '/api/plans', ({ body }) => store.setPlan(body)],
+    ['PUT', '/api/plans/order', ({ body }) => store.orderPlans(body.keys ?? [])],
     ['GET', '/api/found', () => scanner.list()],
     ['POST', '/api/scan', () => { scanner.run(); }],
     ['POST', '/api/found/:id/accept', ({ id, body }) => (body.vndb_id ? scanner.accept(id, body.vndb_id) : scanner.acceptAsIs(id))],

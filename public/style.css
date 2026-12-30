@@ -102,3 +102,8 @@ summary { cursor: pointer; }
 .pickbar { background: var(--fill); border-radius: 6px; padding: 8px 14px; margin-bottom: 16px; }
 .game.picked .cover { outline: 4px solid var(--pink); outline-offset: 1px; }
 button[data-act=pick][aria-pressed=true] { background: var(--ink); color: var(--card); }
+.why { margin: 4px 0; padding-left: 18px; font-size: 14px; }
+.pick { grid-template-columns: 150px minmax(0, 1fr); margin-top: 12px; border: 2px solid var(--pink); } .pick h3 a, .recs a, .queue a { color: var(--ink); text-decoration: none; } .recs a:hover, .queue a:hover, .pick h3 a:hover { text-decoration: underline; }
+.recs { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); gap: 20px 24px; margin-top: 18px; } .recs article { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 14px; align-content: start; } .recs b { overflow-wrap: anywhere; line-height: 1.45; }
+.queue { list-style: none; margin: 10px 0 0; padding: 0; counter-reset: q; } .queue li { counter-increment: q; display: grid; grid-template-columns: 24px 48px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); } .queue li::before { content: counter(q); font-weight: 700; font-size: 18px; } .queue .cover .alt { font-size: 0; }
+@media (max-width: 700px) { .pick { grid-template-columns: 96px minmax(0, 1fr); } .queue li { grid-template-columns: 20px 40px minmax(0, 1fr); } .queue li > .row { grid-column: 3; } .top nav { overflow-x: auto; } .top nav a { white-space: nowrap; padding: 6px 9px; } }

@@ -67,6 +67,15 @@ CREATE TABLE IF NOT EXISTS found_games (
   state TEXT NOT NULL,
   game_id INTEGER REFERENCES games(id) ON DELETE SET NULL
 );
+CREATE TABLE IF NOT EXISTS vn_meta (vndb_id TEXT PRIMARY KEY, data TEXT NOT NULL, fetched_at TEXT NOT NULL);
+-- key は g:作品のID または v:VNDBのID。queue=次にやる / wish=気になる / hidden=今は勧めない
+CREATE TABLE IF NOT EXISTS plans (
+  key TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('queue','wish','hidden')),
+  position INTEGER NOT NULL DEFAULT 0,
+  data TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `;
 
@@ -230,6 +239,25 @@ export function openStore(file) {
         if (p.done.length && all('SELECT status FROM routes WHERE game_id = ?', gameId).every((r) => r.status === 'done')) syncGameStatus(gameId);
       });
     },
+    metas: () => all('SELECT * FROM vn_meta').map((m) => ({ ...JSON.parse(m.data), id: m.vndb_id, fetched_at: m.fetched_at })),
+    saveMeta(id, data) { run('INSERT INTO vn_meta VALUES (?, ?, ?) ON CONFLICT(vndb_id) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at', id, JSON.stringify(data), new Date().toISOString()); },
+    // コンプした作品や消した作品は、予定から自然に外れる
+    plans() {
+      const open = new Map(all('SELECT id, title, status FROM games').map((g) => [`g:${g.id}`, g]));
+      return all('SELECT * FROM plans ORDER BY position, created_at').filter((p) => !p.key.startsWith('g:') || (open.has(p.key) && open.get(p.key).status !== 'complete'))
+        .map((p) => ({ key: p.key, kind: p.kind, created_at: p.created_at, ...JSON.parse(p.data), ...(p.key.startsWith('g:') ? { id: open.get(p.key).id, title: open.get(p.key).title } : {}) }));
+    },
+    setPlan({ key, kind, data = {} }) {
+      if (!/^(g:\d+|v:v\d+)$/.test(key ?? '')) throw new InputError('対象の作品が正しくありません');
+      if (kind === null) { run('DELETE FROM plans WHERE key = ?', key); return; }
+      oneOf(['queue', 'wish', 'hidden'])(kind);
+      if (key.startsWith('g:')) need('games', Number(key.slice(2)), '作品');
+      if ((kind === 'queue') !== key.startsWith('g:') && kind !== 'hidden') throw new InputError('この作品はその一覧に入れられません');
+      const card = Object.fromEntries(['title', 'brand', 'image', 'nsfw', 'length', 'released', 'note'].filter((k) => k in data).map((k) => [k, typeof data[k] === 'string' ? text(500)(data[k]) : data[k]]));
+      const { n } = get('SELECT COALESCE(MAX(position), 0) + 1 AS n FROM plans WHERE kind = ?', kind);
+      run('INSERT INTO plans VALUES (?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET kind = excluded.kind, position = excluded.position, data = excluded.data', key, kind, n, JSON.stringify(card), new Date().toISOString());
+    },
+    orderPlans(keys) { tx(() => keys.forEach((k, i) => run('UPDATE plans SET position = ? WHERE key = ?', i, String(k)))); },
     confirmRoutes(ids) { tx(() => { for (const id of ids.map(Number)) { need('games', id, '作品'); run("UPDATE games SET routes_state = 'ok' WHERE id = ?", id); if (store.game(id).status !== 'complete') syncGameStatus(id); } }); },
 
     db, all, get,
@@ -370,15 +398,17 @@ export function openStore(file) {
     setting: (key, fallback = null) => { const r = get('SELECT value FROM settings WHERE key = ?', key); return r ? JSON.parse(r.value) : fallback; },
     setSetting: (key, value) => { run('INSERT INTO settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, JSON.stringify(value)); },
 
-    exportAll: () => ({ app: 'tsumikuzushi', version: 1, exported_at: new Date().toISOString(), ...Object.fromEntries(TABLES.map((t) => [t, all(`SELECT * FROM ${t}`)])) }),
+    exportAll: () => ({ app: 'tsumikuzushi', version: 1, exported_at: new Date().toISOString(), ...Object.fromEntries([...TABLES, 'plans'].map((t) => [t, all(`SELECT * FROM ${t}`)])) }),
     importAll(data, backupFile) {
       if (data?.app !== 'tsumikuzushi' || data.version !== 1 || TABLES.some((t) => !Array.isArray(data[t]))) throw new InputError('このアプリのバックアップファイルではありません');
       if (backupFile) run('VACUUM INTO ?', backupFile);
-      const columns = Object.fromEntries(TABLES.map((t) => [t, new Set(all(`PRAGMA table_info(${t})`).map((c) => c.name))]));
+      const tables = Array.isArray(data.plans) ? [...TABLES, 'plans'] : TABLES;
+      const columns = Object.fromEntries(tables.map((t) => [t, new Set(all(`PRAGMA table_info(${t})`).map((c) => c.name))]));
       try {
         tx(() => {
           run('DELETE FROM games');
-          for (const t of TABLES) for (const row of data[t]) {
+          if (tables.includes('plans')) run('DELETE FROM plans');
+          for (const t of tables) for (const row of data[t]) {
             const r = Object.fromEntries(Object.entries(row).filter(([k]) => columns[t].has(k)));
             if ('running' in r) r.running = 0;
             // 表紙はファイル名だけを許可する

@@ -4,6 +4,8 @@ import { InputError } from './db.mjs';
 
 const VN_FIELDS = 'title, alttitle, titles.lang, titles.title, titles.latin, titles.main, aliases, image.url, image.sexual, released, length_minutes, developers.name, developers.original';
 
+const anyOf = (list) => (list.length === 1 ? list[0] : ['or', ...list]);
+
 // メインキャラをルートの仮候補にする。女性がいる作品では男性を外す
 export function routeCandidates(chars) {
   const main = chars.filter((c) => c.role === 'primary');
@@ -32,6 +34,7 @@ export function createVndb({ endpoint = process.env.VNDB_ENDPOINT ?? 'https://ap
       image: v.image?.url ?? null, nsfw: (v.image?.sexual ?? 0) >= 0.5,
     };
   };
+  const META = 'rating, votecount, length_minutes, released, developers.id, developers.name, developers.original, tags.id, tags.name, tags.rating, tags.spoiler, tags.category, relations.id, relations.relation, relations.relation_official';
   const checkId = (id) => { if (!/^v\d+$/.test(id)) throw new InputError('VNDBのIDが正しくありません'); return id; };
 
   return {
@@ -40,6 +43,24 @@ export function createVndb({ endpoint = process.env.VNDB_ENDPOINT ?? 'https://ap
       const filters = id ? ['id', '=', id] : ['search', '=', q.trim()];
       const r = await post('/vn', { filters, fields: VN_FIELDS, results: 15, ...(id ? {} : { sort: 'searchrank' }) });
       return r.results.map(toGame);
+    },
+    async details(ids) {
+      const r = await post('/vn', { filters: anyOf(ids.map((id) => ['id', '=', checkId(id)])), fields: META, results: 100 });
+      return r.results;
+    },
+    discoverQueries({ tags, devs, related }) {
+      const today = new Date().toISOString().slice(0, 10);
+      const base = [['olang', '=', 'ja'], ['platform', '=', 'win'], ['released', '<=', today]];
+      const pairs = tags.flatMap((a, i) => tags.slice(i + 1).map((b) => [a, b])).slice(0, 5);
+      return [
+        ...pairs.map(([a, b]) => ({ filters: ['and', ['tag', '=', [a, 0, 1.5]], ['tag', '=', [b, 0, 1.5]], ['votecount', '>=', 100], ...base], sort: 'rating', reverse: true, results: 25 })),
+        ...(devs.length ? [{ filters: ['and', anyOf(devs.map((d) => ['developer', '=', ['id', '=', d]])), ['votecount', '>=', 30], ...base], sort: 'rating', reverse: true, results: 40 }] : []),
+        ...(related.length ? [{ filters: ['and', anyOf(related.map((id) => ['id', '=', id])), ...base], results: 30 }] : []),
+      ];
+    },
+    async discover(query) {
+      const r = await post('/vn', { ...query, fields: `${META}, title, alttitle, titles.lang, titles.title, titles.main, image.url, image.sexual` });
+      return r.results.map((v) => { const g = toGame(v); return { ...v, card: { title: g.title, brand: g.brand, image: g.image, nsfw: g.nsfw } }; });
     },
     async vn(id) {
       const r = await post('/vn', { filters: ['id', '=', checkId(id)], fields: VN_FIELDS });

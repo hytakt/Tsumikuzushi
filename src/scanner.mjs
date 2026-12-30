@@ -5,11 +5,13 @@ import { fileURLToPath } from 'node:url';
 import { InputError } from './db.mjs';
 import { detect, findGames, normalize, usefulNames } from './detect.mjs';
 import { routeCandidates } from './vndb.mjs';
+import { recommend, seedQueries, slimMeta } from './recommend.mjs';
 import { readProgress } from './saves.mjs';
 import { parseExePaths } from './watcher.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../scripts/scan.ps1', import.meta.url));
 const DAY = 86400000;
+const RULE = 4; // 探し方を変えたら増やす。次の起動で探し直す
 const PRESETS = JSON.parse(readFileSync(new URL('../presets/routes.json', import.meta.url), 'utf8'));
 const RULES = JSON.parse(readFileSync(new URL('../presets/progress.json', import.meta.url), 'utf8'));
 
@@ -46,12 +48,14 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
 
   function record(item) {
     const old = store.get('SELECT * FROM found_games WHERE dir = ?', item.dir.toLowerCase());
-    if (old && old.state !== 'pending' && !(old.state === 'maybe' && item.strong)) return null;
+    const again = old?.state === 'maybe' && (item.strong || (item.likely && store.setting('match_rule') !== RULE));
+    if (old && old.state !== 'pending' && !again) return null;
     const linked = item.exes.map((p) => knownExes().get(norm(p))).find(Boolean);
     const state = linked ? 'added' : item.trial ? 'trial' : item.strong ? 'pending' : 'maybe';
+    const look = state === 'pending' || (state === 'maybe' && item.likely);
     store.saveFound({ dir: item.dir.toLowerCase(), path: item.dir, names: JSON.stringify(item.names), exes: JSON.stringify(item.exes), engine: item.engine ?? '', past: JSON.stringify(item.past), state, game_id: linked ?? null, suggestions: old?.suggestions ?? '[]' });
     if (linked) store.setPast(linked, item.past);
-    return state === 'pending' ? item.dir.toLowerCase() : null;
+    return look ? item.dir.toLowerCase() : null;
   }
 
   async function register(row, vn) {
@@ -89,7 +93,7 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
     store.setSetting('routes_rule', 2);
   }
 
-  async function identify(dir) {
+  async function identify(dir, manual = false) {
     const row = store.get("SELECT * FROM found_games WHERE dir = ? AND state IN ('pending', 'maybe', 'trial')", dir);
     if (!row) return;
     const suggestions = new Map();
@@ -101,7 +105,36 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
       if (exact.length === 1) { await register(row, exact[0]); await sleep(); return; }
       for (const h of [...exact, ...hits.slice(0, 4)]) if (suggestions.size < 5) suggestions.set(h.vndb_id, h);
     }
-    store.saveFound({ ...row, state: 'pending', suggestions: JSON.stringify([...suggestions.values()]) });
+    // エンジンが分からず候補も無いものは、ゲームではないかもしれないので確認欄に出さない
+    store.saveFound({ ...row, state: row.state === 'maybe' && !manual && !suggestions.size ? 'maybe' : 'pending', suggestions: JSON.stringify([...suggestions.values()]) });
+  }
+
+  // おすすめに使う作品情報。手持ちは30日、手持ち以外の候補は7日ごとに取り直す
+  let recoState = 'idle', recoError = null;
+  async function refreshRecommend(force = false) {
+    if (recoState === 'busy') return;
+    recoState = 'busy'; recoError = null;
+    try {
+      const games = store.games(), have = new Map(store.metas().map((m) => [m.id, m]));
+      const old = (iso, days) => !iso || Date.now() - new Date(iso) > days * DAY;
+      const need = games.map((g) => g.vndb_id).filter((id) => id && (!have.has(id) || old(have.get(id).fetched_at, 30)));
+      for (let i = 0; i < need.length; i += 50) await enqueue(async () => { for (const v of await vndb.details(need.slice(i, i + 50))) store.saveMeta(v.id, slimMeta(v)); await sleep(); });
+      const seed = seedQueries(games, store.metas()), sig = JSON.stringify(seed);
+      if (seed.tags.length && (force || need.length || old(store.setting('reco_at'), 7) || store.setting('reco_sig') !== sig)) {
+        const found = new Map();
+        for (const q of vndb.discoverQueries(seed)) await enqueue(async () => { for (const v of await vndb.discover(q)) found.set(v.id, { ...slimMeta(v), ...v.card }); await sleep(); });
+        store.setSetting('reco_pool', [...found.values()]); store.setSetting('reco_at', new Date().toISOString()); store.setSetting('reco_sig', sig);
+      }
+    } catch (e) { recoError = e.message; if (!(e instanceof InputError)) console.error('おすすめの更新エラー:', e); }
+    finally { recoState = 'idle'; }
+  }
+  function recommendations() {
+    const plans = store.plans(), games = store.games();
+    const r = recommend({ games, metas: store.metas(), candidates: store.setting('reco_pool', []), hidden: new Set(plans.map((p) => p.key)) });
+    const owned = new Map(games.filter((g) => g.vndb_id).map((g) => [g.vndb_id, g.id]));
+    return { ...r, state: recoState, error: recoError, updated: store.setting('reco_at'),
+      queue: plans.filter((p) => p.kind === 'queue'), hidden: plans.filter((p) => p.kind === 'hidden'),
+      wish: plans.filter((p) => p.kind === 'wish').map((p) => ({ ...p, owned_id: owned.get(p.key.slice(2)) ?? null })) };
   }
 
   let syncing = false;
@@ -138,11 +171,11 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
       Object.assign(status, { phase: 'matching', total: dirs.length });
       for (const d of dirs) { await enqueue(() => identify(d)); status.done++; }
       store.setSetting('last_scan', new Date().toISOString());
-      store.setSetting('match_rule', 3);
+      store.setSetting('match_rule', RULE);
     } catch (e) {
       if (!(e instanceof InputError)) console.error('ゲームの検索エラー:', e);
       status.error = e.message;
-    } finally { scanning = false; status.phase = 'idle'; await syncProgress(); }
+    } finally { scanning = false; status.phase = 'idle'; await syncProgress(); refreshRecommend(); }
   }
 
   // 起動中の未登録プログラムがノベルゲームなら、その場で登録する
@@ -163,7 +196,7 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
   let timer, saveTimer;
   return {
     status: () => ({ ...status, last: store.setting('last_scan'), waiting: store.get("SELECT COUNT(*) AS n FROM found_games WHERE state = 'pending'").n }),
-    run, consider, syncProgress,
+    run, consider, syncProgress, refreshRecommend, recommendations,
     list: () => store.all("SELECT rowid AS id, * FROM found_games WHERE state IN ('pending', 'maybe', 'trial') ORDER BY state DESC, path").map((r) => ({ id: r.id, path: r.path, engine: r.engine, state: r.state, names: JSON.parse(r.names), suggestions: JSON.parse(r.suggestions) })),
     accept: (id, vndbId) => enqueue(async () => ({ id: await register(need(id), await vndb.vn(vndbId ?? '')) })),
     // VNDBに無い作品は、見つけた名前のまま登録する
@@ -173,14 +206,14 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
       store.setPast(game, past); store.markFound(r.dir, 'added', game);
       return { id: game };
     },
-    lookup: (id) => enqueue(async () => { const r = need(id); await identify(r.dir); return { added: store.get('SELECT state FROM found_games WHERE rowid = ?', id).state === 'added' }; }),
+    lookup: (id) => enqueue(async () => { const r = need(id); await identify(r.dir, true); return { added: store.get('SELECT state FROM found_games WHERE rowid = ?', id).state === 'added' }; }),
     ignore: (id) => store.markFound(need(id).dir, 'ignored', null),
     start() {
       applyPresets();
       syncProgress(); saveTimer = setInterval(syncProgress, 60000); saveTimer.unref();
       if (status.phase === 'unsupported') return;
       enqueue(refreshAuto).catch((e) => console.error('ルートの更新エラー:', e.message));
-      const due = () => { const last = store.setting('last_scan'); if (store.setting('auto_scan', true) && (!last || Date.now() - new Date(last) > DAY || store.setting('match_rule') !== 3)) run(); };
+      const due = () => { const last = store.setting('last_scan'); if (store.setting('auto_scan', true) && (!last || Date.now() - new Date(last) > DAY || store.setting('match_rule') !== RULE)) run(); };
       due(); timer = setInterval(due, 3600000); timer.unref();
     },
     stop: () => { clearInterval(timer); clearInterval(saveTimer); },

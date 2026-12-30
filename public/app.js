@@ -6,7 +6,7 @@ const SOURCE = { auto: '自動', timer: 'タイマー', manual: '手入力' };
 const ROLE = { primary: 'メインキャラ', main: '主人公', side: 'サブキャラ', appears: '登場のみ' };
 
 let state, clockSkew = 0;
-const ui = { picking: false, picked: new Set(), tab: 'all', q: '', sort: 'recent', revealed: new Set(), year: new Date().getFullYear() };
+const ui = { size: 'any', more: false, picking: false, picked: new Set(), tab: 'all', q: '', sort: 'recent', revealed: new Set(), year: new Date().getFullYear() };
 
 async function api(method, path, body) {
   let res;
@@ -49,6 +49,26 @@ function message(g) {
   return `<div class="adv"><span class="plate">${esc(doing || '再開メモ')}</span>${g.resume_note ? esc(g.resume_note) : '<span class="none">次に再開するときのメモはまだありません。</span>'}</div>`;
 }
 
+/* ---------- 次にやる ---------- */
+let next;
+const SIZE = { any: 'おまかせ', short: '短め（15時間まで）', medium: 'ふつう（15〜40時間）', long: '長め（40時間から）' };
+async function nextPage() {
+  next = await api('GET', '/next');
+  const fit = (x) => ui.size === 'any' || x.size === ui.size;
+  const time = (x) => (x.length ? `平均 ${hours(x.length * 60)}` : '');
+  const why = (x) => (x.reasons.length ? `<ul class="why">${x.reasons.slice(0, 3).map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : '<p class="sub">まだ比べる材料が少ない作品です。</p>');
+  const owned = next.owned.filter(fit), fresh = next.fresh.filter(fit), top = owned.find((x) => !x.blocked) ?? owned[0];
+  const act = (k, kind, label, cls = '') => `<button class="${cls}" data-act="plan" data-key="${k}" data-v="${kind}">${label}</button>`;
+  return `<div class="row between"><h1>次にやる</h1><div class="row"><label class="row" style="gap:8px"><span>長さ</span><select id="size" style="width:auto">${options(SIZE, ui.size)}</select></label><button data-act="next-refresh" ${next.state === 'busy' ? 'disabled' : ''}>${next.state === 'busy' ? '更新中…' : 'おすすめを更新'}</button></div></div>
+    ${next.error ? `<p class="err">${esc(next.error)}</p>` : ''}
+    <section style="margin-top:24px"><h2>やる予定</h2>${next.queue.length ? `<ol class="queue">${next.queue.map((p, i) => { const g = game(p.id); return `<li>${cover(g, false)}<div><a href="#/game/${g.id}"><b>${esc(g.title)}</b></a><p class="sub num">${[STATUS[g.status], g.length_minutes ? `平均 ${hours(g.length_minutes * 60)}` : '', progressText(g)].filter(Boolean).join('・')}</p></div><div class="row"><button data-act="plan-move" data-i="${i}" data-v="-1" aria-label="${esc(g.title)}を上へ" ${i ? '' : 'disabled'}>↑</button><button data-act="plan-move" data-i="${i}" data-v="1" aria-label="${esc(g.title)}を下へ" ${i < next.queue.length - 1 ? '' : 'disabled'}>↓</button><button class="text" data-act="plan" data-key="${p.key}" data-v="">外す</button></div></li>`; }).join('')}</ol>` : '<p class="sub" style="margin-top:8px">下のおすすめから「やる予定に入れる」を押すと、ここに並びます。コンプすると自動で外れます。</p>'}</section>
+    ${top ? `<section><h2>手持ちから、次はこれ</h2><div class="slot pick">${cover(game(top.id), false)}<div class="stack" style="align-content:start"><div><h3 style="font-size:20px"><a href="#/game/${top.id}">${esc(top.title)}</a></h3><p class="sub num">${[STATUS[game(top.id).status], time(top)].filter(Boolean).join('・')}</p></div>${why(top)}<div class="row">${act(top.key, 'queue', 'やる予定に入れる', 'primary')}${act(top.key, 'hidden', '今は気分じゃない')}</div></div></div>
+      ${owned.length > 1 ? `<div class="recs">${owned.filter((x) => x !== top).slice(0, ui.more ? 99 : 6).map((x) => `<article><a href="#/game/${x.id}" tabindex="-1" aria-hidden="true">${cover(game(x.id), false)}</a><div><a href="#/game/${x.id}"><b>${esc(x.title)}</b></a><p class="sub num">${time(x)}</p>${why(x)}<div class="row">${act(x.key, 'queue', '予定に入れる')}${act(x.key, 'hidden', '今はいい', 'text')}</div></div></article>`).join('')}</div>${!ui.more && owned.length > 7 ? `<button data-act="more" style="margin-top:16px">残り${owned.length - 7}本も見る</button>` : ''}` : ''}</section>` : `<section><h2>手持ちから、次はこれ</h2><p class="empty">${ui.size === 'any' ? '積みと中断の作品がありません。' : 'この長さの作品は手持ちにありません。'}</p></section>`}
+    <section><h2>まだ持っていないおすすめ</h2><p class="sub">遊んだ作品と傾向が近いものをVNDBから選んでいます。作品に点数を付けると、好みに寄っていきます。</p>${fresh.length ? `<div class="recs">${fresh.slice(0, 12).map((x) => `<article>${cover(x, false)}<div><a href="https://vndb.org/${esc(x.vndb_id)}" target="_blank" rel="noreferrer"><b>${esc(x.title)}</b></a><p class="sub num">${[esc(x.brand), time(x)].filter(Boolean).join('・')}</p>${why(x)}<div class="row">${act(x.key, 'wish', '気になる')}${act(x.key, 'hidden', '興味なし', 'text')}</div></div></article>`).join('')}</div>` : `<p class="empty">${next.state === 'busy' ? '探しています。1分ほどかかります。' : '条件に合う作品がありません。'}</p>`}</section>
+    <section><h2>気になる <span class="num">${next.wish.length}</span></h2>${next.wish.length ? `<div class="recs">${next.wish.map((x) => `<article>${cover(x, false)}<div><a href="https://vndb.org/${esc(x.key.slice(2))}" target="_blank" rel="noreferrer"><b>${esc(x.title)}</b></a><p class="sub num">${[esc(x.brand), time(x)].filter(Boolean).join('・')}</p>${x.owned_id ? `<p><a href="#/game/${x.owned_id}">手に入れました。本棚で見る</a></p>` : ''}<button class="text" data-act="plan" data-key="${x.key}" data-v="">外す</button></div></article>`).join('')}</div>` : '<p class="empty">気になる作品をためておけます。</p>'}</section>
+    ${next.hidden.length ? `<section><details><summary>勧めないことにした作品 ${next.hidden.length}本</summary>${next.hidden.map((x) => `<div class="row between" style="padding:6px 0"><span>${esc(x.title)}</span><button class="text" data-act="plan" data-key="${x.key}" data-v="">戻す</button></div>`).join('')}</details></section>` : ''}`;
+}
+
 /* ---------- 取り込み ---------- */
 const busy = () => ['searching', 'matching'].includes(state.scan.phase);
 function scanText() {
@@ -79,6 +99,7 @@ function library() {
   const count = (s) => state.games.filter((g) => s === 'all' || g.status === s).length;
   return `${playing.length ? `<section><h2>続きから</h2><div class="continue">${playing.slice(0, 4).map((g) => `<article class="slot"><a href="#/game/${g.id}" tabindex="-1" aria-hidden="true">${cover(g, false)}</a><div>
       <h3><a href="#/game/${g.id}">${esc(g.title)}</a></h3><p class="sub num">${g.last_played ? `最終プレイ ${day(g.last_played)}・` : ''}${hours(g.total_seconds)}${rate(g) === null ? '' : `・達成率 ${rate(g)}%`}${progressText(g) ? `・${progressText(g)}` : ''}</p>${message(g)}</div></article>`).join('')}</div></section>` : ''}
+  ${state.queue.length ? `<section><h2>次にやる</h2><p style="margin-top:8px">${state.queue.slice(0, 5).map((q) => `<a href="#/game/${q.id}">${esc(q.title)}</a>`).join(' → ')}</p></section>` : `<section class="row"><span>次に何をやるか迷ったら</span><a href="#/next">おすすめを見る</a></section>`}
   <section><h2>本棚</h2><div class="tools"><div class="tabs">${Object.entries({ all: 'すべて', ...STATUS }).map(([k, l]) => `<button data-act="tab" data-v="${k}" aria-pressed="${ui.tab === k}">${l} <span class="num">${count(k)}</span></button>`).join('')}</div>
     <input type="search" id="q" placeholder="タイトル・ブランドで探す" aria-label="タイトル・ブランドで探す" value="${esc(ui.q)}">
     <select id="sort" aria-label="並び順">${options({ recent: '最近遊んだ順', added: '追加した順', purchased: '長く積んでいる順', rate: '達成率が高い順', score: '点数が高い順', title: 'タイトル順' }, ui.sort)}</select><button data-act="pick" aria-pressed="${ui.picking}">${ui.picking ? '選択をやめる' : 'まとめて変更'}</button></div>
@@ -173,7 +194,7 @@ function settingsPage() {
   return `<h1 style="margin-bottom:24px">設定</h1><section class="stack"><h2>表示</h2>
     <label class="check"><input type="checkbox" data-setting="spoiler_guard" ${s.spoiler_guard ? 'checked' : ''}>ネタバレ指定のルートは、攻略を始めるまで名前を伏せる</label>
     <label class="check"><input type="checkbox" data-setting="blur_nsfw" ${s.blur_nsfw ? 'checked' : ''}>過激な表紙をぼかす</label></section>
-    <section class="stack"><h2>自動取り込み</h2><label class="check"><input type="checkbox" data-setting="auto_scan" ${s.auto_scan ? 'checked' : ''}>PCの中のゲームを1日1回探し、知らないゲームを起動したときも登録する</label><p class="sub">ゲームと判断したものの名前だけをVNDBに送って照合します。</p></section>
+    <section class="stack"><h2>自動取り込み</h2><label class="check"><input type="checkbox" data-setting="auto_scan" ${s.auto_scan ? 'checked' : ''}>PCの中のゲームを1日1回探し、知らないゲームを起動したときも登録する</label><p class="sub">ゲームらしいものの名前だけをVNDBに送って照合します。</p></section>
     <section class="stack"><h2>進み具合の自動反映</h2><label class="check"><input type="checkbox" data-setting="read_saves" ${s.read_saves ? 'checked' : ''}>ゲームのセーブデータを読み、クリアと既読率を反映する</label><p class="sub">読むだけで、セーブデータは変更しません。対応していないゲームは、時間の目安だけを出します。</p></section>
     <section class="stack"><h2>プレイ時間の自動計測</h2><p>${WATCH[state.watcher]}</p></section>
     <section class="stack"><h2>スマホから見る</h2>${state.lan.length ? `<p>同じWi-Fiにつないだスマホで、次のURLを開いてください。URLを知っている人は記録を見たり変えたりできます。</p>${state.lan.map((u) => `<code style="overflow-wrap:anywhere">${esc(u)}</code>`).join('')}` : '<p>PCで <code>start-lan.bat</code> から起動すると、PCで開いたこの画面にスマホ用のURLが出ます。</p>'}</section>
@@ -187,7 +208,7 @@ async function render() {
   const [, page, id] = location.hash.split('/');
   document.querySelectorAll('.top nav a').forEach((a) => a.toggleAttribute('aria-current', a.hash === `#/${page === 'game' ? '' : page ?? ''}`));
   let html;
-  try { html = page === 'game' ? await gamePage(id) : page === 'stats' ? await statsPage() : page === 'found' ? await foundPage() : page === 'settings' ? settingsPage() : library(); }
+  try { html = page === 'game' ? await gamePage(id) : page === 'stats' ? await statsPage() : page === 'next' ? await nextPage() : page === 'found' ? await foundPage() : page === 'settings' ? settingsPage() : library(); }
   catch (e) { html = `<p class="err">${esc(e.message)}</p>`; }
   if (no !== renderNo) return;
   const scroll = $('.chart')?.scrollLeft;
@@ -319,6 +340,14 @@ const actions = {
   'found-asis': async (b) => { await foundCall(b, 'accept'); toast('登録しました'); },
   'found-ignore': (b) => foundCall(b, 'ignore'),
   'found-lookup': async (b) => { const { added } = await foundCall(b, 'lookup'); toast(added ? '一致する作品が見つかったので登録しました' : '1つに決められなかったので「確認が必要なもの」に移しました'); },
+  plan: async (b) => {
+    const { key, v } = b.dataset, x = [...next.owned, ...next.fresh, ...next.wish, ...next.hidden].find((p) => p.key === key);
+    await api('PUT', '/plans', { key, kind: v || null, data: x && key.startsWith('v:') ? { title: x.title, brand: x.brand, image: x.image, nsfw: x.nsfw, length: x.length, released: x.released } : {} });
+    toast({ queue: 'やる予定に入れました', wish: '「気になる」に入れました', hidden: '勧めないようにしました。ページの一番下から戻せます' }[v] ?? '一覧から外しました'); await refresh();
+  },
+  'plan-move': async (b) => { const keys = next.queue.map((p) => p.key), i = Number(b.dataset.i), j = i + Number(b.dataset.v); [keys[i], keys[j]] = [keys[j], keys[i]]; await api('PUT', '/plans/order', { keys }); await refresh(); },
+  'next-refresh': async () => { await api('POST', '/next/refresh', {}); await render(); const wait = setInterval(async () => { if (!location.hash.startsWith('#/next')) return clearInterval(wait); if ((await api('GET', '/next')).state !== 'busy') { clearInterval(wait); render(); } }, 3000); },
+  more: () => { ui.more = true; render(); },
   pick: () => { ui.picking = !ui.picking; ui.picked.clear(); render(); },
   bulk: async (b) => { if (!ui.picked.size) return toast('変更する作品を選んでください'); await api('POST', '/games/bulk', { ids: [...ui.picked], status: b.dataset.v }); toast(`${ui.picked.size}本を${STATUS[b.dataset.v]}にしました`); ui.picking = false; ui.picked.clear(); await refresh(); },
   add: addDialog,
@@ -345,7 +374,8 @@ document.addEventListener('input', (e) => { if (e.target.id === 'q') { ui.q = e.
 document.addEventListener('change', async (e) => {
   const t = e.target;
   try {
-    if (t.id === 'sort') { ui.sort = t.value; $('#shelf').innerHTML = shelf(); }
+    if (t.id === 'size') { ui.size = t.value; ui.more = false; render(); }
+    else if (t.id === 'sort') { ui.sort = t.value; $('#shelf').innerHTML = shelf(); }
     else if (t.id === 'year') { ui.year = Number(t.value); render(); }
     else if (t.dataset.setting) { await api('PATCH', '/settings', { [t.dataset.setting]: t.checked }); await load(); }
     else if ('gameStatus' in t.dataset) { await api('PATCH', `/games/${location.hash.split('/')[2]}`, { status: t.value }); await refresh(); }

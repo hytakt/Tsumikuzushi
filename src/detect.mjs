@@ -1,17 +1,19 @@
 // PC上のフォルダから、ノベルゲームらしいものを見分ける（ネットワークは使わない）
+import { readFileSync } from 'node:fs';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
+const ALIASES = Object.entries(JSON.parse(readFileSync(new URL('../presets/aliases.json', import.meta.url), 'utf8'))).map(([k, title]) => [k.split('|'), title]);
 const ENGINES = [
   ['吉里吉里', /\.xp3$/], ['BGI/Ethornell', /^(bgi\.exe|bgi\.gdb|sysgrp\.arc)$/], ['SiglusEngine', /^(siglusengine.*\.exe|scene\.pck|gameexe\.dat)$/],
   ['RealLive', /^(seen\.txt|gameexe\.ini|reallive.*\.exe)$/], ['YU-RIS', /\.ypf$|^ysbin/], ['CatSystem2', /^(cs2.*\.exe|scene\.int|config\.int)$/],
   ['NScripter', /^(nscript\.dat|arc\d*\.nsa|onscript.*)$/], ['Artemis', /\.pfs(\.\d+)?$/], ['AliceSoft System', /\.(ald|afa|ain)$|^system4\d\.ini$/],
   ['Majiro', /^(scenario\.arc|majiro.*)$/], ["Ren'Py", /^renpy$/], ['Nitroplus', /\.(npa|npk)$/], ['WillPlus', /^rio\.arc$|\.ws2$/],
   ['ShiinaRio', /\.warc?$/], ['CMVS', /\.cpz$/], ['minori', /\.paz$/], ['Marble', /\.mbl$/], ['Yuka', /\.ykc$/], ['SAS5', /\.(iar|sec5)$/],
-  ['Lucifen', /\.lpk$/], ['EntisGLS', /\.noa$/], ['AVG Engine V2', /\.gxp$/], ['QLIE', /^gamedata$|^data\d\.pack$/],
+  ['Lucifen', /\.lpk$/], ['EntisGLS', /\.noa$|^entisgls\.dll$/], ['FlyingShine', /\.pd$/], ['AVG Engine V2', /\.gxp$/], ['QLIE', /^gamedata$|^data\d\.pack$/],
 ];
-const NOT_GAME = /^(unins|uninst|setup|install|update|patch|config|setting|dxweb|dxsetup|vcredist|vc_redist|crash|unitycrash|notification_helper|autorun|.*(設定|アンインスト|修復|認証|サポート|checker|config|setting|updater|uninstall))/i;
-const SKIP_DIR = /^(\$.*|windows|programdata|appdata|node_modules|system volume information|recovery|perflogs|\..*|windowsapps|microsoft.*|anaconda3|sdkcache|virtualbox vms)$/i;
+const NOT_GAME = /^(unins|uninst|setup|install|update|patch|config|setting|bootstrap|supporttools|sigchk|delfile|curl|bhvc|dxweb|dxsetup|vcredist|vc_redist|crash|unitycrash|notification_helper|autorun|.*(設定|アンインスト|修復|認証|サポート|チェックツール|フォルダを開く|パッチ|part\d+\.exe|checker|config|setting|updater|uninstall))/i;
+const SKIP_DIR = /^(\$.*|windows|windows kits|programdata|appdata|node_modules|system volume information|recovery|perflogs|\..*|windowsapps|microsoft.*|anaconda3|sdkcache|virtualbox vms)$/i;
 
 export async function detect(dir) {
   let entries;
@@ -19,13 +21,41 @@ export async function detect(dir) {
   const names = entries.map((e) => e.name.toLowerCase());
   const exes = entries.filter((e) => !e.isDirectory() && /\.exe$/i.test(e.name) && !NOT_GAME.test(e.name)).map((e) => join(dir, e.name));
   const engine = ENGINES.find(([, re]) => names.some((n) => re.test(n)))?.[0] ?? (names.includes('pac') && (await hasYpf(join(dir, 'pac'))) ? 'YU-RIS' : null);
-  return { dir, exes, engine, dirs: entries.filter((e) => e.isDirectory()).map((e) => join(dir, e.name)) };
+  const alias = ALIASES.find(([files]) => files.every((f) => names.includes(f)))?.[1] ?? null;
+  return { dir, exes, engine, alias, dirs: entries.filter((e) => e.isDirectory()).map((e) => join(dir, e.name)) };
 }
 const hasYpf = async (d) => { try { return (await readdir(d)).some((n) => /\.ypf$/i.test(n)); } catch { return false; } };
 
 // RealLive は設定ファイルに作品名が書いてある
 async function caption(dir) {
   try { return new TextDecoder('shift_jis').decode(await readFile(join(dir, 'GAMEEXE.INI')).catch(() => readFile(join(dir, 'Gameexe.ini')))).match(/^#CAPTION\s*=\s*"([^"]+)"/m)?.[1] ?? null; } catch { return null; }
+}
+
+// 中身の大きさ（直下と1つ下まで）。ゲーム本体かどうかの目安
+async function heavy(d) {
+  let sum = 0;
+  const add = async (dir) => { for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) if (e.isFile()) { sum += (await stat(join(dir, e.name)).catch(() => null))?.size ?? 0; if (sum > 5e7) return; } };
+  await add(d.dir);
+  for (const s of d.dirs.slice(0, 20)) { if (sum > 5e7) break; await add(s); }
+  return sum > 5e7;
+}
+const JAPANESE = /[\u3040-\u30ff\u4e00-\u9fff]/;
+const SOFTWARE = /エクセル|統計|セキュリティ|クライアント|ランチャー$|アップデート|ドライバ|電池|DLL|ウィジェット|e start|java|microsoft|office|chrome|アプリ$|会計|年賀|筆|プリンタ|辞書|ブラウザ|について$/i;
+// エンジンが分からなくても、名前と大きさからゲームらしいもの
+const looksLikeGame = (dir, names) => /[\\/]steamapps[\\/]common[\\/]/i.test(dir) || (names.some((n) => JAPANESE.test(n)) && !SOFTWARE.test(names.join('\n')) && !/^[a-z]:[\\/](program files[^\\/]*[\\/](microsoft|windows|norton|google|java|common files)|programdata|windows)/i.test(dir));
+
+async function steamGames(drives) {
+  const libs = new Set(), out = [];
+  for (const root of [...drives.map((d) => join(d, 'Program Files (x86)', 'Steam')), ...drives.map((d) => join(d, 'SteamLibrary'))]) {
+    libs.add(root);
+    for (const m of (await readFile(join(root, 'steamapps', 'libraryfolders.vdf'), 'utf8').catch(() => '')).matchAll(/"path"\s+"([^"]+)"/g)) libs.add(m[1].replaceAll('\\\\', '\\'));
+  }
+  for (const lib of libs) for (const f of await readdir(join(lib, 'steamapps')).catch(() => [])) {
+    if (!/^appmanifest_\d+\.acf$/.test(f)) continue;
+    const t = await readFile(join(lib, 'steamapps', f), 'utf8').catch(() => ''), pick = (k) => t.match(new RegExp(`"${k}"\\s+"([^"]*)"`))?.[1];
+    if (pick('installdir') && !/redistributable|proton|steamworks/i.test(pick('name') ?? '')) out.push({ dir: join(lib, 'steamapps', 'common', pick('installdir')), name: pick('name') });
+  }
+  return out;
 }
 
 async function bySize(exes) {
@@ -75,25 +105,33 @@ export async function findGames(raw, { limit = 40000 } = {}) {
   for (const u of raw.uninstall ?? []) { const d = u.location?.trim() ? exeOf(u.location.trim()) : /\.exe$/i.test(exeOf(u.icon)) ? dirname(exeOf(u.icon)) : null; if (d) hint(d, u.name, 'uninstall'); }
   for (const p of raw.dmm ? dmmFolders(raw.dmm) : []) hint(/\.exe$/i.test(p) ? dirname(p) : p, null, 'dmm');
 
-  const found = new Map(), visited = new Set();
+  for (const s of await steamGames(raw.drives ?? [])) hint(s.dir, s.name, 'steam');
+
+  const found = new Map(), visited = new Map();
   const win = raw.windows ? key(raw.windows) : null;
   let count = 0;
   async function visit(dir, depth, isHint) {
     const k = key(dir);
     if (win && (k === win || k.startsWith(`${win}\\`))) return;
-    if (!isHint && (visited.has(k) || count++ > limit)) return;
-    visited.add(k);
+    if (!isHint && ((visited.get(k) ?? -1) >= depth || count++ > limit)) return;
+    visited.set(k, depth);
     const d = await detect(dir);
     if (!d) return;
     const h = hints.get(k), dmm = h?.sources.has('dmm');
     if (/update|updater|patch|パッチ/i.test(basename(dir)) || /update/i.test(basename(dirname(dir)))) return;
-    if (d.exes.length && (d.engine || h)) { found.set(k, { dir, engine: d.engine, exes: d.exes, names: [await caption(dir), ...(h?.names ?? [])].filter(Boolean), strong: Boolean(d.engine || dmm) }); if (d.engine) return; }
+    const exeNames = d.exes.map((p) => basename(p).replace(/\.exe$/i, ''));
+    const names = [d.alias, await caption(dir), ...(h?.names ?? []), ...exeNames.filter((n) => JAPANESE.test(n))].filter(Boolean);
+    const likely = !d.engine && d.exes.length > 0 && !/[\\/]appdata[\\/]/i.test(dir) && (Boolean(d.alias) || (looksLikeGame(dir, h ? names : [...names, basename(dir)]) && (await heavy(d))));
+    if (d.exes.length && (d.engine || h || likely)) { found.set(k, { dir, engine: d.engine, exes: d.exes, names, likely, strong: Boolean(d.engine || dmm || d.alias) }); if (d.engine || likely) return; }
     if (depth <= 0) return;
     for (const c of d.dirs) if (!SKIP_DIR.test(basename(c))) await visit(c, depth - 1, false);
   }
   for (const h of [...hints.values()]) await visit(h.dir, h.sources.has('dmm') ? 2 : 0, true);
   visited.clear();
-  for (const root of [raw.home, ...(raw.drives ?? [])].filter(Boolean)) await visit(root, 3, false);
+  // 人がゲームを置きがちな場所は深く、それ以外は浅く調べる。上限は場所ごとに数える
+  const deep = [...new Set([...(raw.places ?? []), ...(raw.home ? ['Desktop', 'Documents', 'Downloads', 'Games', 'Favorites', join('OneDrive', 'デスクトップ'), join('OneDrive', 'ドキュメント')].map((d) => join(raw.home, d)) : [])])];
+  for (const root of deep) { count = 0; await visit(root, 5, false); }
+  for (const root of [raw.home, ...(raw.drives ?? [])].filter(Boolean)) { count = 0; await visit(root, 3, false); }
 
   const history = historyByPath(raw), result = [];
   for (const g of found.values()) {

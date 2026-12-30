@@ -336,3 +336,48 @@ test('セーブがある作品は一度だけ積みから外す', () => {
   s.applyProgress(g, p);
   assert.equal(one(s, g).status, 'backlog');
 });
+
+test('エンジン不明でも大きさと名前からゲームを見つけ、ソフトは避ける。深い場所も調べる', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'deep-'));
+  const put = (dir, exe, big) => { mkdirSync(join(home, dir), { recursive: true }); writeFileSync(join(home, dir, exe), ''); writeFileSync(join(home, dir, 'd.dat'), Buffer.alloc(big ? 6e7 : 10)); };
+  put('OneDrive/デスクトップ/ゲーム/メーカー/冬の約束', 'fuyu.exe', true);
+  put('OneDrive/デスクトップ/ゲーム/koi', '恋の選挙.exe', true);
+  put('Documents/エクセル統計', 'x.exe', true);
+  put('Documents/小さな道具', 'y.exe', false);
+  const found = await findGames({ home });
+  assert.deepEqual(found.map((g) => usefulNames([...g.names, g.folder])[0]).sort(), ['冬の約束', '恋の選挙'].sort());
+  assert.ok(found.every((g) => g.likely && !g.strong));
+});
+
+test('おすすめ：続編・傾向・途中の作品を理由つきで出し、前作が未クリアなら後回しにする', async () => {
+  const { recommend, seedQueries, slimMeta } = await import('../src/recommend.mjs');
+  const tag = (id, name) => ({ id, name, rating: 2.5, spoiler: 0, category: 'cont' });
+  const M = (id, tags, extra = {}) => slimMeta({ id, rating: 80, votecount: 500, length_minutes: 1200, developers: [{ id: `p${id}`, name: id }], tags, relations: [], ...extra });
+  const mystery = [tag('g1', 'Mystery'), tag('g2', 'Time Loop')], comedy = [tag('g3', 'Comedy'), tag('g4', 'High School')];
+  const rel = (id, relation) => ({ id, relation, relation_official: true });
+  const metas = [M('v1', mystery), M('v2', mystery, { relations: [rel('v1', 'preq')] }), M('v3', comedy), M('v4', comedy, { relations: [rel('v3', 'preq')] })];
+  const G = (id, title, status, score = null) => ({ id, vndb_id: `v${id}`, title, status, score, total_seconds: 0, routes: [], progress: null });
+  const games = [G(1, '一', 'complete', 95), G(2, '二', 'backlog'), G(3, '三', 'paused'), G(4, '四', 'backlog')];
+  const card = (id, title, tags, extra) => ({ ...M(id, tags, extra), title, brand: 'B' });
+  const candidates = [card('v8', '八', mystery), card('v9', '九', comedy), card('v1', '一', mystery), card('v7', '七', [...mystery, tag('g9', 'Loli Heroine')])];
+  const r = recommend({ games, metas, candidates, hidden: new Set(['v:v9']) });
+  assert.deepEqual(r.owned.map((x) => x.title), ['二', '三', '四']);
+  assert.match(r.owned[0].reasons[0], /『一』の続編/);
+  assert.match(r.owned[2].reasons[0], /先に『三』/);
+  assert.deepEqual(r.fresh.map((x) => x.title), ['八']);
+  assert.match(r.fresh[0].reasons.join(), /『一』と傾向が近い（.*ミステリー/);
+  assert.deepEqual(seedQueries(games, metas).tags.slice(0, 2).sort(), ['g1', 'g2']);
+});
+
+test('予定：並べ替え、コンプで自動的に外れる、バックアップに含まれる', () => {
+  const s = openStore(':memory:'), a = s.createGame({ title: 'A' }), b = s.createGame({ title: 'B' });
+  s.setPlan({ key: `g:${a}`, kind: 'queue' }); s.setPlan({ key: `g:${b}`, kind: 'queue' }); s.setPlan({ key: 'v:v5', kind: 'wish', data: { title: 'W', evil: 1 } });
+  s.orderPlans([`g:${b}`, `g:${a}`]);
+  assert.deepEqual(s.plans().filter((p) => p.kind === 'queue').map((p) => p.title), ['B', 'A']);
+  assert.equal(s.plans().find((p) => p.kind === 'wish').evil, undefined);
+  assert.throws(() => s.setPlan({ key: 'v:v5', kind: 'queue' }));
+  const t = openStore(':memory:'); t.importAll(JSON.parse(JSON.stringify(s.exportAll())));
+  assert.equal(t.plans().length, 3);
+  s.updateGame(b, { status: 'complete' });
+  assert.deepEqual(s.plans().filter((p) => p.kind === 'queue').map((p) => p.title), ['A']);
+});

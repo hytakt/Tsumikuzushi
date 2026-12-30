@@ -59,6 +59,7 @@ if (Test-Path -LiteralPath $cnf) { $dmm = [IO.File]::ReadAllText($cnf, $utf8) }
 $result = [pscustomobject]@{
   shortcuts = $shortcuts; uninstall = $uninstall; history = $history; dmm = $dmm
   drives = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady } | ForEach-Object { $_.RootDirectory.FullName })
+  places = @('Desktop', 'MyDocuments' | ForEach-Object { [Environment]::GetFolderPath($_) } | Where-Object { $_ })
   home = $env:USERPROFILE; windows = $env:SystemRoot
   known = [pscustomobject]@{
     '{6D809377-6AF0-444B-8957-A3773F02200E}' = $env:ProgramW6432
