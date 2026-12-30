@@ -110,7 +110,8 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
     syncing = true;
     try {
       for (const g of store.all("SELECT id, vndb_id, exe_paths, progress FROM games WHERE exe_paths <> ''")) {
-        const since = g.progress ? JSON.parse(g.progress).savedAt : null;
+        const was = g.progress ? JSON.parse(g.progress) : null;
+        const since = was?.routes ? was.savedAt : null; // 古い版の記録は読み直す
         const dirs = new Set(g.exe_paths.split(/\r?\n/).map((p) => p.trim().replace(/^"|"$/g, '')).filter(Boolean).map((p) => dirname(p)));
         for (const dir of dirs) {
           try { const p = await readProgress(dir, RULES[g.vndb_id], since); if (p) { store.applyProgress(g.id, p); break; } }

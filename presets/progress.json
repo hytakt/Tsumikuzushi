@@ -1,9 +1,18 @@
 {
-  "v19829": { "complete": "allclear", "routes": { "都": { "done": "cf_my" } } },
-  "v21668": { "complete": "allclear", "routes": { "天": { "done": "cf_sr" } } },
-  "v23740": { "complete": "allclear", "routes": { "春風": { "done": "cf_hk" } } },
-  "v26523": { "complete": "allclear", "routes": {} },
-  "v22899": { "routes": { "ヒナミ": { "done": "hinamiclear" }, "美岬": { "done": "misakiclear" }, "奈々瀬": { "done": "nanaseclear" }, "文乃": { "done": "fuminoclear" } } },
-  "v31055": { "routes": { "千咲都": { "done": "chisatoclear" }, "妙花": { "done": "taekaclear" }, "ノア": { "done": "noahclear" }, "グランド": { "started": "d05_g" }, "姫瑠": { "started": "d06_" } } },
-  "v57": { "scripts": "^scenario/cap\\d+/([^/]+)\\.ks$", "routes": { "さち": { "script": "end_sachi" }, "灯花": { "script": "end_touka" }, "夏咲": { "script": "end_natumi" }, "璃々子": { "script": "end_ririko" } } }
+  "v19829": {"complete": "allclear", "routes": {"都": {"done": "cf_my"}}},
+  "v21668": {"complete": "allclear", "routes": {"天": {"done": "cf_sr"}}},
+  "v23740": {"complete": "allclear", "routes": {"春風": {"done": "cf_hk"}}},
+  "v26523": {"complete": "allclear", "routes": {}},
+  "v22899": {"routes": {"ヒナミ": {"done": "hinamiclear"}, "美岬": {"done": "misakiclear"}, "奈々瀬": {"done": "nanaseclear"}, "文乃": {"done": "fuminoclear"}}, "common": "^01_c_"},
+  "v31055": {"routes": {"千咲都": {"done": "chisatoclear"}, "妙花": {"done": "taekaclear"}, "ノア": {"done": "noahclear"}, "グランド": {"started": "d05_g"}, "姫瑠": {"started": "d06_"}}},
+  "v57": {"scripts": "^scenario/cap\\d+/([^/]+)\\.ks$", "routes": {"さち": {"script": "end_sachi"}, "灯花": {"script": "end_touka"}, "夏咲": {"script": "end_natumi"}, "璃々子": {"script": "end_ririko"}}},
+  "v47937": {"routes": {"愛乃": {"scenes": "^030_愛乃"}, "陽彩": {"scenes": "^040_淡雪"}, "小詠": {"scenes": "^050_小詠\\d"}, "六花": {"scenes": "^060_六花"}, "朱比華": {"scenes": "^020_スピカ"}, "エタニクル": {"scenes": "^07[0-3]_"}}},
+  "v13774": {"routes": {"岩沢": {"scenes": "^04_岩沢ルート$"}, "ユイ": {"scenes": "^03_ユイルート$"}, "松下": {"scenes": "^15_松下$"}}},
+  "v29443": {"routes": {"本編": {"scenes": "^01_stella_"}}},
+  "v9124": {"routes": {"碧": {"scenes": "^c\\d+碧_"}, "雪乃": {"scenes": "^d\\d+雪乃_"}, "瑠奈": {"scenes": "^e\\d+瑠奈_"}, "叶": {"scenes": "^f\\d+叶_"}, "摩耶": {"scenes": "^g\\d+摩耶_"}}},
+  "v47175": {"routes": {"奏命": {"done": "kanend", "started": "02_奏命"}, "イウヴァリー": {"done": "eveend", "started": "03_"}, "くくる": {"done": "kukend", "started": "04_くくる"}, "トウリ": {"done": "touend", "started": "05_"}}},
+  "v20498": {"common": "^00_kyotu|^000_prologue", "routes": {}},
+  "v10680": {"dirs": ["%DOCUMENTS%/月に寄りそう乙女の作法_FV/SaveData"], "routes": {}},
+  "v2016": {"dirs": ["%APPDATA%/Nitroplus/装甲悪鬼村正10対応版/1.30/common"], "routes": {}},
+  "v24648": {"dirs": ["%APPDATA%/waffle/fgf/save"], "routes": {}}
 }

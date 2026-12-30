@@ -1,5 +1,6 @@
 // ゲームのセーブデータから進み具合を読む（読むだけで、書き込みは一切しない）
 import { open, readFile, readdir, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
 
@@ -72,6 +73,46 @@ async function readRealLive(dir, savFile) {
   } finally { await f.close(); }
 }
 
+/* SiglusEngine の read.sav：場面ごとの文章数と既読数 */
+const SIGLUS_KEY = Buffer.from('8be55dc3a1e030440085c074095f5e33c05b8be55dc38b450c85c075148b55ec83c220526a00e8f528010083c40889450c8b45e46a006a005053ff1534b143008b451085c074058b4dec89088a45f084c07578a1e03044008b7de88b750c85c075448b1dd0b0430085ff763781ff000004006a0076438b45f88d55fc5268000004005650ff152cb143006a05ffd3a1e030440081ef0000040081c60000040085c074c58b5df853e8f4fbffff8b450c83c4045f5e5b8be55dc38b55f88d4dfc51575652ff152cb14300ebd88b45e883c020506a00e8472801008b7de88945f48bf0a1e030440083c40885c075568b1dd0b0430085ff764981ff000004006a0076', 'hex');
+export function decodeSiglus(b) {
+  const count = b.readUInt32LE(12), d = Buffer.from(b.subarray(16));
+  for (let i = 0; i < d.length; i++) d[i] ^= SIGLUS_KEY[i & 255];
+  const size = d.readUInt32LE(4), out = Buffer.alloc(size);
+  if (d.readUInt32LE(0) !== d.length) return null; // 知らない形式
+  for (let p = 8, o = 0; o < size;) {
+    const flags = d[p++];
+    for (let k = 0; k < 8 && o < size; k++) {
+      if ((flags >> k) & 1) { out[o++] = d[p++]; continue; }
+      const v = d.readUInt16LE(p), back = v >> 4; p += 2;
+      if (!back || back > o) return null;
+      for (let n = (v & 15) + 2; n > 0 && o < size; n--, o++) out[o] = out[o - back];
+    }
+  }
+  const scenes = [];
+  for (let i = 0, p = 0; i < count; i++) {
+    const n = out.readUInt32LE(p), name = out.toString('utf16le', p + 4, p + 4 + 2 * n), at = p + 8 + 2 * n, total = out.readUInt32LE(at - 4);
+    let read = 0; for (let k = 0; k < total; k++) if (out[at + k]) read++;
+    scenes.push({ name, read, total }); p = at + total;
+  }
+  return scenes;
+}
+export function siglusProgress(all, routes) {
+  const scenes = all.filter((s) => s.total && !/^_|^99|テスト|デバッグ|サンプル|予備|macro/i.test(s.name));
+  const rate = (list) => { const t = list.reduce((n, s) => n + s.total, 0); return t ? (list.reduce((n, s) => n + s.read, 0) / t) * 100 : null; };
+  const r = { percent: rate(scenes), routes: {}, done: [], started: [] };
+  for (const [name, c] of routes) {
+    if (!c.scenes) continue;
+    const list = scenes.filter((s) => new RegExp(c.scenes).test(s.name)), pct = rate(list);
+    if (pct === null) continue;
+    r.routes[name] = pct;
+    // 選択肢で読めない文章が残るので、9割か、エンディングを読んだらクリアとみなす
+    if (pct >= 90 || list.some((s) => /エンディング|エピローグ/.test(s.name) && s.read / s.total > 0.5)) r.done.push(name);
+    else if (pct > 1) r.started.push(name);
+  }
+  return r;
+}
+
 /* XP3 のファイル一覧（名前と大きさだけ。中身は取り出さない） */
 async function xp3List(file) {
   const f = await open(file);
@@ -109,9 +150,25 @@ export function pagesProgress(flags, files, pattern) {
   return { percent: (scripts.reduce((n, s) => n + part(s) * s.size, 0) / total) * 100, script: (name) => { const s = scripts.find((x) => x.name === name); return s ? part(s) : 0; } };
 }
 
-async function saveFiles(dir) {
-  for (const sub of ['savedata', 'SAVEDATA', 'save']) {
-    const d = join(dir, sub);
+const text = async (f) => { const b = await readFile(f).catch(() => null); if (!b) return ''; try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { return new TextDecoder('shift_jis').decode(b); } };
+const documents = () => { const h = homedir(); return [join(h, 'Documents'), join(h, 'OneDrive', 'ドキュメント'), join(h, 'OneDrive', 'Documents')]; };
+const expand = (p) => {
+  const rest = p.replace(/^%\w+%[\\/]*/, '').split(/[\\/]+/);
+  return /^%APPDATA%/i.test(p) ? [join(process.env.APPDATA ?? join(homedir(), 'AppData', 'Roaming'), ...rest)] : documents().map((d) => join(d, ...rest));
+};
+// ゲームのフォルダにセーブが無いときは、ゲーム自身の設定に書かれた保存先を見る
+export async function saveDirs(dir, rule = {}) {
+  const dirs = ['savedata', 'SAVEDATA', 'save'].map((s) => join(dir, s));
+  const reg = (await text(join(dir, 'reg.ini'))).match(/#REGNAME\s*=\s*"([^"]+)"/)?.[1];
+  if (reg) dirs.push(...expand(`%DOCUMENTS%/${reg}/savedata`));
+  const bat = (await text(join(dir, 'セーブデータフォルダを開く.bat'))).match(/"(%APPDATA%[^"]+)"/i)?.[1];
+  if (bat) dirs.push(...expand(bat));
+  for (const d of rule.dirs ?? []) dirs.push(...expand(d));
+  return dirs;
+}
+
+async function saveFiles(dir, rule) {
+  for (const d of await saveDirs(dir, rule)) {
     let names; try { names = await readdir(d); } catch { continue; }
     const files = [];
     for (const n of names) { const s = await stat(join(d, n)).catch(() => null); if (s?.isFile()) files.push({ name: n, path: join(d, n), mtime: s.mtimeMs }); }
@@ -122,18 +179,20 @@ async function saveFiles(dir) {
 
 // 返り値: { savedAt, percent, playSeconds, done: [ルート名の一部], started: [...], complete }
 export async function readProgress(dir, rule = {}, since = null) {
-  const files = (await saveFiles(dir)).filter((f) => /\.(ksd|kdt|dat|sav|sd)$/i.test(f.name) && !/^crc\.dat$/i.test(f.name));
+  const files = (await saveFiles(dir, rule)).filter((f) => /\.(ksd|kdt|dat|sav|sd|svd|npf)$/i.test(f.name) && !/^crc\.dat$/i.test(f.name));
   if (!files.length) return null;
   const savedAt = new Date(Math.max(...files.map((f) => f.mtime))).toISOString();
   if (savedAt === since) return null;
-  const r = { savedAt, percent: null, playSeconds: null, done: [], started: [], complete: false };
+  const r = { savedAt, percent: null, playSeconds: null, routes: {}, stage: null, done: [], started: [], complete: false };
   const find = (re) => files.find((f) => re.test(f.name))?.path;
   const routes = Object.entries(rule.routes ?? {});
+  const stage = (names) => { if (rule.common && names.length && names.every((n) => new RegExp(rule.common).test(n))) r.stage = '共通ルート'; };
 
   const ksd = find(/su\.ksd$/i), artemis = find(/^saveg\.dat$/i), reallive = find(/^read\.sav$/i);
   if (ksd) {
     const flags = ksdPairs(decodeKsd(await readFile(ksd)));
     for (const [name, c] of routes) if (c.done && truthy(flags.get(c.done))) r.done.push(name);
+    stage([...new Set([...flags.keys()].map((k) => k.match(/^(\w+)\.(?:txt|ks)\*/)?.[1]).filter(Boolean))]);
     r.complete = Boolean(rule.complete) && truthy(flags.get(rule.complete));
     if (rule.scripts) {
       const p = pagesProgress(flags, await xp3List(join(dir, 'data.xp3')).catch(() => []), rule.scripts);
@@ -144,6 +203,7 @@ export async function readProgress(dir, rule = {}, since = null) {
     const t = decodeArtemis(await readFile(artemis));
     if (t) {
       const read = t.get('aread') instanceof Map ? [...t.get('aread').keys()].map(String) : [];
+      stage(read);
       for (const [name, c] of routes) {
         if (c.done && truthy(t.get('vari').get(c.done))) r.done.push(name);
         if (c.started && read.some((k) => k.startsWith(c.started))) r.started.push(name);
@@ -151,6 +211,10 @@ export async function readProgress(dir, rule = {}, since = null) {
       const ms = t.get('playtime');
       if (typeof ms === 'number' && ms > 0 && ms < 3.6e10) r.playSeconds = Math.round(ms / 1000);
     }
-  } else if (reallive) r.percent = await readRealLive(dir, reallive).catch(() => null);
+  } else if (reallive) {
+    const siglus = !(await stat(join(dir, 'SEEN.TXT')).catch(() => null));
+    if (!siglus) r.percent = await readRealLive(dir, reallive).catch(() => null);
+    else { let scenes = null; try { scenes = decodeSiglus(await readFile(reallive)); } catch { /* 知らない形式 */ } if (scenes) Object.assign(r, siglusProgress(scenes, routes)); }
+  }
   return r;
 }

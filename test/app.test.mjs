@@ -310,3 +310,19 @@ test('CLANNADのように題名が設定ファイルにあるゲームを見つ�
   const [g] = await findGames({ home });
   assert.equal(usefulNames(g.names)[0], 'HOSHI');
 });
+
+test('Siglus：場面の既読からルートの進みを出す', async () => {
+  const { siglusProgress, decodeSiglus } = await import('../src/saves.mjs');
+  const sc = (name, read, total) => ({ name, read, total });
+  const p = siglusProgress([sc('_sys', 0, 500), sc('a共通', 50, 100), sc('c01碧_1', 95, 100), sc('d01雪乃_1', 10, 100), sc('d02雪乃_エンディング', 0, 50), sc('e01叶_1', 40, 100), sc('e02叶_エンディング', 9, 10)],
+    [['碧', { scenes: '^c' }], ['雪乃', { scenes: '^d' }], ['叶', { scenes: '^e' }], ['無い', { scenes: '^z' }]]);
+  assert.deepEqual([p.done, p.started, Math.round(p.percent)], [['碧', '叶'], ['雪乃'], 44]);
+  assert.equal(decodeSiglus(Buffer.alloc(40)), null);
+});
+
+test('保存先をゲームの設定から見つける', async () => {
+  const { saveDirs } = await import('../src/saves.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'reg-'));
+  writeFileSync(join(dir, 'reg.ini'), '#REGNAME = "key\\\\作品"');
+  assert.ok((await saveDirs(dir)).some((d) => d.endsWith(join('OneDrive', 'ドキュメント', 'key', '作品', 'savedata'))));
+});

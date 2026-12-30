@@ -221,7 +221,7 @@ export function openStore(file) {
           if (game.status !== 'complete') update('games', gameId, { status: 'complete', completed_on: on });
         });
         const played = get('SELECT COALESCE(SUM(seconds), 0) AS n, MAX(started_at) AS last FROM play_sessions WHERE game_id = ?', gameId);
-        const row = { progress: JSON.stringify({ savedAt: p.savedAt, percent: p.percent, applied: [...applied] }) };
+        const row = { progress: JSON.stringify({ savedAt: p.savedAt, percent: p.percent, stage: p.stage ?? null, routes: p.routes ?? {}, applied: [...applied] }) };
         if (p.playSeconds) row.past_seconds = Math.max(0, p.playSeconds - played.n, played.n ? 0 : game.past_seconds);
         if (!game.past_last || game.past_last < p.savedAt) row.past_last = p.savedAt;
         update('games', gameId, row);

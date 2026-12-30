@@ -27,6 +27,7 @@ const tentative = (g) => g.routes.length > 0 && g.routes_state !== 'ok';
 const rate = (g) => (g.routes.length && !tentative(g) ? Math.round((g.routes.filter((r) => r.status === 'done').length / g.routes.length) * 100) : null);
 // 既読率が読めた作品はその値、読めない作品はVNDBの平均プレイ時間からの目安
 function progressText(g) {
+  if (g.progress?.stage) return g.progress.stage;
   if (g.progress?.percent != null) return `既読 ${g.progress.percent < 1 ? '1%未満' : `${Math.floor(g.progress.percent)}%`}`;
   if (g.status === 'complete' || !g.total_seconds || !g.length_minutes) return '';
   return `時間の目安で約${Math.max(1, Math.min(99, Math.round(g.total_seconds / 60 / g.length_minutes * 100)))}%`;
@@ -93,7 +94,7 @@ function shelf() {
   };
   const list = state.games.filter((g) => (ui.tab === 'all' || g.status === ui.tab) && (!q || `${g.title}\n${g.brand}`.toLowerCase().includes(q))).sort(sorts[ui.sort]);
   if (!list.length) return '<p class="empty">条件に合う作品はありません。</p>';
-  return `<div class="grid">${list.map((g) => `<a class="game ${ui.picked.has(g.id) ? 'picked' : ''}" data-pick="${g.id}" href="#/game/${g.id}">${cover(g)}${bar(g)}<b>${esc(g.title)}</b><span class="sub">${esc(g.brand)}</span><span class="sub num">${[tentative(g) ? `仮 ${g.routes.length}ルート` : rate(g) === null ? '' : `${g.routes.filter((r) => r.status === 'done').length}/${g.routes.length}ルート`, g.progress?.percent != null ? progressText(g) : '', g.total_seconds ? hours(g.total_seconds) : '', g.score === null ? '' : `${g.score}点`].filter(Boolean).join('・')}</span></a>`).join('')}</div>`;
+  return `<div class="grid">${list.map((g) => `<a class="game ${ui.picked.has(g.id) ? 'picked' : ''}" data-pick="${g.id}" href="#/game/${g.id}">${cover(g)}${bar(g)}<b>${esc(g.title)}</b><span class="sub">${esc(g.brand)}</span><span class="sub num">${[tentative(g) ? `仮 ${g.routes.length}ルート` : rate(g) === null ? '' : `${g.routes.filter((r) => r.status === 'done').length}/${g.routes.length}ルート`, g.progress?.percent != null || g.progress?.stage ? progressText(g) : '', g.total_seconds ? hours(g.total_seconds) : '', g.score === null ? '' : `${g.score}点`].filter(Boolean).join('・')}</span></a>`).join('')}</div>`;
 }
 
 /* ---------- 作品 ---------- */
@@ -111,6 +112,7 @@ function routeCard(g, r) {
     <div class="row between" style="flex-wrap:nowrap;align-items:start"><button class="name" data-act="route" data-id="${r.id}" aria-label="${esc(routeName(r))}を編集">${order}. ${esc(routeName(r))}</button>${r.score === null ? '' : `<span class="num">${r.score}点</span>`}</div>
     ${lock ? `<p class="sub">解放条件：${esc(waits.join('、'))}</p>` : ''}
     ${masked(r) ? `<button class="text" data-act="reveal" data-id="${r.id}" style="justify-self:start;padding:0">名前を見る（ネタバレ）</button>` : ''}
+    ${(() => { const k = !masked(r) && Object.keys(g.progress?.routes ?? {}).find((n) => r.name.includes(n)); return k ? `<p class="sub num">既読 ${Math.floor(g.progress.routes[k])}%</p>` : ''; })()}
     ${r.note && !masked(r) ? `<p class="sub prose">${esc(r.note)}</p>` : ''}
     ${r.review ? `<details><summary class="sub">感想</summary><p class="prose">${esc(r.review)}</p></details>` : ''}
     <div class="seg" role="group" aria-label="${esc(routeName(r))}の進捗">${Object.entries(ROUTE).map(([k, l]) => `<button data-act="route-status" data-id="${r.id}" data-v="${k}" aria-pressed="${r.status === k}">${l}</button>`).join('')}</div></article>`;
