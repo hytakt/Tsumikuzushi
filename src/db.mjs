@@ -246,7 +246,7 @@ export function openStore(file) {
       tx(() => {
         const game = need('games', gameId, '作品'), old = game.progress ? JSON.parse(game.progress) : null;
         const applied = new Set(old?.applied ?? []);
-        const on = old ? localDate(new Date(p.savedAt)) : null; // 初回は、いつクリアしたか分からない
+        const on = old && old.savedAt !== p.savedAt ? localDate(new Date(p.savedAt)) : null; // 初回や、同じセーブの読み直しでは、いつクリアしたか分からない
         const once = (key, fn) => { if (!applied.has(key)) { applied.add(key); fn(); } };
         const match = (name) => all('SELECT * FROM routes WHERE game_id = ?', gameId).filter((r) => r.name.includes(name));
         // セーブがあるなら積みではない

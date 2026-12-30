@@ -489,3 +489,15 @@ test('9-nine-ゆきいろ：読んだ場面から前半のクリアを判定し�
     assert.deepEqual([one(s, g).routes.map((r) => r.status), one(s, g).status], [['done', 'done'], 'complete']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('ATRI：バッドは読了、本筋は途中と判定し、読み直しではクリア日を付けない', async () => {
+  const { readProgress } = await import('../src/saves.mjs');
+  const dir = mkdtempSync(join(process.cwd(), 'tmp-')); mkdirSync(join(dir, 'savedata'));
+  try {
+    writeFileSync(join(dir, 'savedata', 'datasu.ksd'), await ksd('(const) %[\n "ac_b601クリア" => 1,\n "b403.ks*start" => 265\n]'));
+    const rule = JSON.parse(readFileSync(new URL('../presets/progress.json', import.meta.url), 'utf8')).v27448, p = await readProgress(dir, rule);
+    const s = openStore(':memory:'), g = s.createGame({ title: 'A', routes: ['HAPPY END', 'BAD END', 'TRUE END'].map((name) => ({ name })) });
+    s.applyProgress(g, { ...p, done: [], started: [] }); s.applyProgress(g, p);
+    assert.deepEqual(one(s, g).routes.map((r) => [r.status, r.cleared_on]), [['doing', null], ['done', null], ['todo', null]]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
