@@ -16,7 +16,7 @@ export function findRunningGames(games, processes) {
   return games.filter((g) => parseExePaths(g.exe_paths).some((p) => paths.has(p) || hidden.has(p.split('\\').pop()))).map((g) => g.id);
 }
 
-export function createWatcher(store, { platform = process.platform } = {}) {
+export function createWatcher(store, { platform = process.platform, onProcess = () => {} } = {}) {
   const active = new Map(); // gameId -> { id, last, seconds }
   let processes = [], state = platform === 'win32' ? 'starting' : 'unsupported', child, stopped = false;
 
@@ -37,11 +37,13 @@ export function createWatcher(store, { platform = process.platform } = {}) {
     }
   }
 
+  function look(list) { for (const p of list) if (p.title && p.path) Promise.resolve(onProcess(p)).catch((e) => console.error('未登録ゲームの確認エラー:', e.message)); }
+
   function launch() {
     child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, '-ParentId', String(process.pid), '-Interval', String(INTERVAL)], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     child.on('error', () => { state = 'error'; });
     createInterface({ input: child.stdout }).on('line', (line) => {
-      try { tick(JSON.parse(line)); } catch (e) { state = 'error'; console.error('プロセス検知エラー:', e.message); }
+      try { const list = JSON.parse(line); tick(list); look(list); } catch (e) { state = 'error'; console.error('プロセス検知エラー:', e.message); }
     });
     child.on('close', () => { if (!stopped) { state = 'error'; setTimeout(() => stopped || launch(), 30000).unref(); } });
   }

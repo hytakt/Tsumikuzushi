@@ -56,6 +56,17 @@ CREATE TABLE IF NOT EXISTS play_sessions (
   running INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS sessions_game ON play_sessions(game_id);
+CREATE TABLE IF NOT EXISTS found_games (
+  dir TEXT PRIMARY KEY,
+  path TEXT NOT NULL,
+  names TEXT NOT NULL,
+  exes TEXT NOT NULL,
+  engine TEXT NOT NULL,
+  past TEXT NOT NULL,
+  suggestions TEXT NOT NULL DEFAULT '[]',
+  state TEXT NOT NULL,
+  game_id INTEGER REFERENCES games(id) ON DELETE SET NULL
+);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `;
 
@@ -114,6 +125,9 @@ export function openStore(file) {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA);
+  // 1.0 からの移行：このアプリを使う前のプレイ時間
+  if (!db.prepare('PRAGMA table_info(games)').all().some((c) => c.name === 'past_seconds'))
+    db.exec('ALTER TABLE games ADD COLUMN past_seconds INTEGER NOT NULL DEFAULT 0; ALTER TABLE games ADD COLUMN past_last TEXT;');
 
   const all = (sql, ...p) => db.prepare(sql).all(...p);
   const get = (sql, ...p) => db.prepare(sql).get(...p);
@@ -169,7 +183,7 @@ export function openStore(file) {
       const routes = Map.groupBy(
         all('SELECT * FROM routes ORDER BY position, id').map((r) => ({ ...r, requires: (deps.get(r.id) ?? []).map((d) => d.requires_id) })),
         (r) => r.game_id);
-      return all(`SELECT g.*, COALESCE(s.total, 0) AS total_seconds, s.last AS last_played
+      return all(`SELECT g.*, COALESCE(s.total, 0) + g.past_seconds AS total_seconds, COALESCE(s.last, g.past_last) AS last_played
         FROM games g LEFT JOIN (SELECT game_id, SUM(seconds) AS total, MAX(started_at) AS last FROM play_sessions GROUP BY game_id) s
         ON s.game_id = g.id ORDER BY g.id DESC`).map((g) => ({ ...g, routes: routes.get(g.id) ?? [] }));
     },
@@ -192,6 +206,24 @@ export function openStore(file) {
       update('games', id, row);
     },
     setCover: (id, cover) => update('games', id, { cover }),
+    // Windowsの起動履歴にあった時間。二重に数えないよう、計測を始める前の作品にだけ入れる
+    setPast(id, past) {
+      if (past?.last && !get('SELECT 1 AS hit FROM play_sessions WHERE game_id = ?', id)) run('UPDATE games SET past_seconds = MAX(past_seconds, ?), past_last = ? WHERE id = ?', past.seconds, past.last, id);
+    },
+    saveFound({ dir, path, names, exes, engine, past, suggestions, state, game_id }) {
+      run(`INSERT INTO found_games (dir, path, names, exes, engine, past, suggestions, state, game_id) VALUES (?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(dir) DO UPDATE SET names = excluded.names, exes = excluded.exes, engine = excluded.engine, past = excluded.past, suggestions = excluded.suggestions, state = excluded.state, game_id = excluded.game_id`, dir, path, names, exes, engine, past, suggestions, state, game_id ?? null);
+    },
+    markFound(dir, state, gameId) { run('UPDATE found_games SET state = ?, game_id = ? WHERE dir = ?', state, gameId, dir); },
+    // まとめて変更。過去にコンプした作品は日付が分からないので空のままにし、年間集計に混ぜない
+    bulkStatus(ids, status) {
+      oneOf(GAME_STATUS)(status);
+      tx(() => { for (const id of ids.map(Number)) {
+        need('games', id, '作品');
+        update('games', id, { status, completed_on: null });
+        if (status === 'complete') run("UPDATE routes SET status = 'done' WHERE game_id = ?", id);
+      } });
+    },
     deleteGame(id) { need('games', id, '作品'); run('DELETE FROM games WHERE id = ?', id); },
 
     createRoute(gameId, input) {

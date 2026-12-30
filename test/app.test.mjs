@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,8 @@ import { pace, yearStats } from '../src/stats.mjs';
 import { createVndb } from '../src/vndb.mjs';
 import { createWatcher, findRunningGames } from '../src/watcher.mjs';
 import { createApp } from '../src/server.mjs';
+import { createScanner } from '../src/scanner.mjs';
+import { cleanTitle, findGames, usefulNames } from '../src/detect.mjs';
 
 const at = (sec) => new Date(Date.UTC(2026, 5, 15, 3, 0, sec));
 const one = (store, id) => store.games().find((g) => g.id === id);
@@ -101,7 +103,8 @@ test('HTTP：取り込み・書き出し・読み込み・外部からの操作�
     if (u.endsWith('/character')) return Response.json({ results: [{ name: 'S', vns: [{ id: 'v1', role: 'side', spoiler: 0 }] }, { name: 'H', original: 'ヒロイン', vns: [{ id: 'v1', role: 'primary', spoiler: 1 }] }] });
     return new Response(new Uint8Array([1]), { headers: { 'content-type': 'image/jpeg' } });
   };
-  const server = createApp({ store, watcher: createWatcher(store, { platform: 'test' }), vndb: createVndb({ fetch: fake }), dataDir });
+  const vndb = createVndb({ fetch: fake });
+  const server = createApp({ store, watcher: createWatcher(store, { platform: 'test' }), scanner: createScanner({ store, vndb, platform: 'test' }), vndb, dataDir });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => { server.closeAllConnections(); server.close(); store.close(); });
   const { port } = server.address();
@@ -139,4 +142,86 @@ test('WindowsのPowerShellで実際にプロセス一覧が取れる', { skip: p
   const out = execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/watch.ps1', '-ParentId', String(process.pid), '-Once'], { encoding: 'utf8' });
   const list = JSON.parse(out.trim());
   assert.ok(list.some((p) => p.path?.toLowerCase() === process.execPath.toLowerCase()));
+});
+
+test('作品名の整理', () => {
+  assert.equal(cleanTitle('星降る丘 DL版'), '星降る丘');
+  assert.equal(cleanTitle('星降る丘を起動'), '星降る丘');
+  assert.equal(cleanTitle('星降る丘【通常版】'), '星降る丘');
+  assert.deepEqual(usefulNames(['TVP(KIRIKIRI) 2 core', 'brand_0012', '星降る丘', '星降る丘 DL版', 'game']), ['星降る丘']);
+});
+
+function fakePc() {
+  const home = mkdtempSync(join(tmpdir(), 'pc-'));
+  const put = (dir, files) => { mkdirSync(join(home, dir), { recursive: true }); files.forEach((f) => writeFileSync(join(home, dir, f), 'x')); return join(home, dir); };
+  const a = put('Games/hoshi', ['hoshi.exe', 'data.xp3', 'unins000.exe']);
+  const b = put('Games/ame', ['ame.exe', 'scene.pck']);
+  const c = put('dmm/brand_0001', ['start.exe', 'a.bin']);
+  const d = put('Apps/editor', ['editor.exe']);
+  put('Games/hoshi_trial', ['t.exe', 'data.xp3']);
+  put('node_modules/x', ['x.exe', 'y.xp3']);
+  const raw = {
+    home, drives: [], windows: 'C:\\Windows', known: {},
+    shortcuts: [{ name: '星降る丘 DL版', lnk: join(home, 'h.lnk'), target: join(a, 'hoshi.exe') }, { name: 'エディタ', lnk: join(home, 'e.lnk'), target: join(d, 'editor.exe') }],
+    uninstall: [], dmm: JSON.stringify({ contents: [{ productId: 'brand_0001', detail: { path: c } }] }),
+    history: [{ path: join(a, 'hoshi.exe'), runs: 3, seconds: 7200, last: new Date().toISOString() }],
+  };
+  return { raw, a, b, c, d };
+}
+
+test('PCの中のゲームを見つける', async () => {
+  const { raw, a, b, c, d } = fakePc();
+  const found = new Map((await findGames(raw)).map((g) => [g.dir, g]));
+  assert.equal(found.size, 5);
+  assert.deepEqual([found.get(a).engine, found.get(a).exes.length, found.get(a).past.seconds], ['吉里吉里', 1, 7200]);
+  assert.equal(found.get(b).strong, true);
+  assert.equal(found.get(c).strong, true);
+  assert.equal(found.get(d).strong, false);
+  assert.equal([...found.values()].filter((g) => g.trial).length, 1);
+});
+
+test('自動登録：完全一致だけ登録し、消した作品は再登録せず、不明なソフト名は送らない', async () => {
+  const { raw, a, c } = fakePc();
+  const s = openStore(':memory:'), asked = [];
+  const vn = { vndb_id: 'v1', title: '星降る丘', names: ['星降る丘', 'Hoshi'], brand: 'B', released: '2020-01-01', length_minutes: 60, image: null, nsfw: false };
+  const vndb = {
+    search: async (q) => { asked.push(q); return q === '星降る丘' ? [vn, { ...vn, vndb_id: 'v2', title: '星降る丘2', names: ['星降る丘2'] }] : [{ ...vn, vndb_id: 'v3', title: '雨', names: ['雨'] }]; },
+    characters: async () => [{ name: 'ヒロイン', role: 'primary', spoiler: false }, { name: '友人', role: 'side', spoiler: false }],
+    vn: async () => ({ ...vn, vndb_id: 'v3', title: '雨', names: ['雨'] }),
+  };
+  const probe = { collect: async () => raw, versions: async () => [{ path: join(c, 'start.exe'), product: '謎の作品', description: '' }] };
+  const sc = createScanner({ store: s, vndb, saveCover: async () => {}, probe, platform: 'win32', wait: 0 });
+  await sc.run();
+  assert.equal(sc.status().error, null);
+  assert.equal(s.games().length, 1);
+  const g = s.games()[0];
+  assert.deepEqual([g.title, g.status, g.total_seconds, g.routes.length, g.exe_paths], ['星降る丘', 'playing', 7200, 1, join(a, 'hoshi.exe')]);
+  assert.ok(!asked.includes('エディタ'));
+  assert.deepEqual(sc.list().map((f) => f.state).sort(), ['maybe', 'pending', 'pending', 'trial']);
+  s.deleteGame(g.id);
+  await sc.run();
+  assert.equal(s.games().length, 0);
+  const ame = sc.list().find((f) => f.names[0] === 'ame');
+  await sc.accept(ame.id, 'v3');
+  assert.equal(s.games()[0].status, 'backlog');
+  s.bulkStatus([s.games()[0].id], 'complete');
+  assert.deepEqual([s.games()[0].routes[0].status, s.games()[0].completed_on], ['done', null]);
+});
+
+test('起動した未登録ゲームをその場で登録する', async () => {
+  const { a } = fakePc();
+  const s = openStore(':memory:');
+  const vn = { vndb_id: 'v1', title: '星降る丘', names: ['星降る丘'], brand: '', released: null, length_minutes: null };
+  const sc = createScanner({ store: s, vndb: { search: async () => [vn], characters: async () => [] }, saveCover: async () => {}, probe: { versions: async () => [] }, platform: 'win32', wait: 0 });
+  await sc.consider({ path: join(a, 'hoshi.exe'), title: '星降る丘 Ver1.02' });
+  assert.deepEqual(s.games().map((g) => [g.title, g.status]), [['星降る丘', 'playing']]);
+});
+
+test('Windowsで実際にPCの情報を集められる', { skip: process.platform !== 'win32' }, async () => {
+  const { windowsProbe } = await import('../src/scanner.mjs');
+  const raw = await windowsProbe.collect();
+  assert.ok(raw.shortcuts.length > 0 && raw.uninstall.length > 0 && raw.drives.length > 0);
+  await findGames(raw, { limit: 3000 });
+  const [v] = await windowsProbe.versions([process.execPath]);
+  assert.match(v.product, /Node/);
 });

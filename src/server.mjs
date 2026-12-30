@@ -8,12 +8,13 @@ import { fileURLToPath } from 'node:url';
 import { InputError, openStore } from './db.mjs';
 import { yearStats } from './stats.mjs';
 import { createVndb } from './vndb.mjs';
+import { createScanner } from './scanner.mjs';
 import { createWatcher } from './watcher.mjs';
 
 const PUBLIC = fileURLToPath(new URL('../public/', import.meta.url));
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' };
 const CSP = "default-src 'self'; img-src 'self' https://*.vndb.org data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'";
-const SETTINGS = { spoiler_guard: true, blur_nsfw: true };
+const SETTINGS = { spoiler_guard: true, blur_nsfw: true, auto_scan: true };
 
 const isLoopback = (addr) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(addr);
 const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
@@ -25,7 +26,13 @@ async function readJson(req) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new InputError('JSONを読み取れません'); }
 }
 
-export function createApp({ store, watcher, vndb, dataDir, lan = false, port = 0 }) {
+// 表紙が取れなくても登録は成功させる
+export const coverSaver = (store, vndb, dataDir) => async (id, vn) => {
+  if (!vn.image) return;
+  try { const file = await vndb.saveCover(vn.vndb_id, vn.image, join(dataDir, 'covers')); if (file) store.setCover(id, file); } catch { /* 表紙なし */ }
+};
+
+export function createApp({ store, watcher, scanner, vndb, dataDir, lan = false, port = 0 }) {
   const covers = join(dataDir, 'covers');
   let key = store.setting('lan_key');
   if (!key) store.setSetting('lan_key', key = randomBytes(12).toString('base64url'));
@@ -35,9 +42,15 @@ export function createApp({ store, watcher, vndb, dataDir, lan = false, port = 0
   const settings = () => Object.fromEntries(Object.entries(SETTINGS).map(([k, d]) => [k, store.setting(k, d)]));
 
   const routes = [
-    ['GET', '/api/state', ({ local }) => ({ games: store.games(), running: store.running(), settings: settings(), watcher: watcher.state(), lan: local ? lanUrls() : [], now: new Date().toISOString() })],
+    ['GET', '/api/state', ({ local }) => ({ games: store.games(), running: store.running(), settings: settings(), watcher: watcher.state(), scan: scanner.status(), lan: local ? lanUrls() : [], now: new Date().toISOString() })],
     ['PATCH', '/api/settings', ({ body }) => { for (const k of Object.keys(SETTINGS)) if (k in body) store.setSetting(k, Boolean(body[k])); }],
     ['POST', '/api/games', ({ body }) => ({ id: store.createGame(body) })],
+    ['POST', '/api/games/bulk', ({ body }) => store.bulkStatus(body.ids ?? [], body.status)],
+    ['GET', '/api/found', () => scanner.list()],
+    ['POST', '/api/scan', () => { scanner.run(); }],
+    ['POST', '/api/found/:id/accept', ({ id, body }) => (body.vndb_id ? scanner.accept(id, body.vndb_id) : scanner.acceptAsIs(id))],
+    ['POST', '/api/found/:id/lookup', ({ id }) => scanner.lookup(id)],
+    ['POST', '/api/found/:id/ignore', ({ id }) => scanner.ignore(id)],
     ['PATCH', '/api/games/:id', ({ id, body }) => store.updateGame(id, body)],
     ['DELETE', '/api/games/:id', ({ id }) => store.deleteGame(id)],
     ['POST', '/api/games/:id/routes', ({ id, body }) => ({ id: store.createRoute(id, body) })],
@@ -59,8 +72,7 @@ export function createApp({ store, watcher, vndb, dataDir, lan = false, port = 0
       if (dup) throw new InputError('この作品はすでに登録されています');
       const vn = await vndb.vn(body.vndb_id ?? '');
       const id = store.createGame({ ...body, title: vn.title, brand: vn.brand, released: vn.released, length_minutes: vn.length_minutes }, { vndb_id: vn.vndb_id, cover_nsfw: vn.nsfw ? 1 : 0 });
-      // 表紙が取れなくても登録は成功させる
-      if (vn.image) { try { const file = await vndb.saveCover(vn.vndb_id, vn.image, covers); if (file) store.setCover(id, file); } catch { /* 表紙なし */ } }
+      await coverSaver(store, vndb, dataDir)(id, vn);
       return { id };
     }],
     ['GET', '/api/export', () => store.exportAll()],
@@ -121,8 +133,10 @@ export async function main(args) {
   const dataDir = process.env.DATA_DIR ?? fileURLToPath(new URL('../data/', import.meta.url));
 
   const store = openStore(join(dataDir, 'tsumikuzushi.sqlite'));
-  const watcher = createWatcher(store);
-  const server = createApp({ store, watcher, vndb: createVndb(), dataDir, lan, port });
+  const vndb = createVndb();
+  const scanner = createScanner({ store, vndb, saveCover: coverSaver(store, vndb, dataDir) });
+  const watcher = createWatcher(store, { onProcess: (p) => (store.setting('auto_scan', true) ? scanner.consider(p) : null) });
+  const server = createApp({ store, watcher, scanner, vndb, dataDir, lan, port });
   server.on('error', (e) => {
     if (e.code !== 'EADDRINUSE') throw e;
     console.log(`ポート ${port} は使用中です。すでに起動しているようなので、画面だけ開きます: ${url}`);
@@ -131,9 +145,10 @@ export async function main(args) {
   });
   server.listen(port, lan ? '0.0.0.0' : '127.0.0.1', () => {
     watcher.start();
+    scanner.start();
     console.log(`積みくずし: ${url}${lan ? '（スマホ用URLは設定画面にあります）' : ''}\n終了するには Ctrl+C`);
     if (open) openBrowser(url);
   });
-  const quit = () => { watcher.stop(); store.close(); process.exit(0); };
+  const quit = () => { scanner.stop(); watcher.stop(); store.close(); process.exit(0); };
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, quit);
 }

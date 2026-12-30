@@ -2,7 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { InputError } from './db.mjs';
 
-const VN_FIELDS = 'title, alttitle, titles.lang, titles.title, titles.main, image.url, image.sexual, released, length_minutes, developers.name, developers.original';
+const VN_FIELDS = 'title, alttitle, titles.lang, titles.title, titles.latin, titles.main, aliases, image.url, image.sexual, released, length_minutes, developers.name, developers.original';
 
 export function createVndb({ endpoint = process.env.VNDB_ENDPOINT ?? 'https://api.vndb.org/kana', fetch: f = fetch } = {}) {
   async function post(path, body) {
@@ -21,6 +21,7 @@ export function createVndb({ endpoint = process.env.VNDB_ENDPOINT ?? 'https://ap
       vndb_id: v.id, title: ja?.title ?? v.alttitle ?? v.title,
       brand: (v.developers ?? []).map((d) => d.original || d.name).join(' / '),
       released: v.released ?? null, length_minutes: v.length_minutes ?? null,
+      names: [v.title, v.alttitle, ...(v.titles ?? []).flatMap((t) => [t.title, t.latin]), ...(v.aliases ?? [])].filter(Boolean),
       image: v.image?.url ?? null, nsfw: (v.image?.sexual ?? 0) >= 0.5,
     };
   };

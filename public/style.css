@@ -96,3 +96,9 @@ fieldset { border: 1px solid var(--line); border-radius: 6px; padding: 8px 14px 
 .two { margin-bottom: 36px; }
 .m .sub { white-space: nowrap; }
 @media (max-width: 700px) { .m .sub { font-size: 10px; } }
+.found { border-bottom: 1px solid var(--line); padding: 14px 0; display: grid; gap: 8px; }
+.picks { display: flex; flex-wrap: wrap; gap: 10px; } .picks button { display: flex; gap: 10px; align-items: center; text-align: left; white-space: normal; max-width: 300px; padding: 8px; } .picks .cover { width: 44px; flex: none; } .picks .cover .alt { font-size: 0; }
+summary { cursor: pointer; }
+.pickbar { background: var(--fill); border-radius: 6px; padding: 8px 14px; margin-bottom: 16px; }
+.game.picked .cover { outline: 4px solid var(--pink); outline-offset: 1px; }
+button[data-act=pick][aria-pressed=true] { background: var(--ink); color: var(--card); }
