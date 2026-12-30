@@ -310,6 +310,7 @@ function linkDialog(g) {
 }
 function addDialog(target) {
   target = target?.title ? target : null;
+  const merge = target && !target.routes.length;
   dlg.innerHTML = `<div class="stack"><h2>${target ? 'VNDBの作品と結びつける' : '作品を追加'}</h2><form class="row" style="flex-wrap:nowrap"><input name="q" type="search" required placeholder="作品名、またはVNDBのURL" aria-label="作品名、またはVNDBのURL"><button class="primary">検索</button></form><p class="err" role="alert"></p><div id="hits"></div><div class="row between"><button class="text" data-manual ${target ? 'hidden' : ''}>手入力で追加する</button><button data-close>閉じる</button></div></div>`;
   dlg.showModal();
   $('[data-manual]', dlg).onclick = () => gameForm(null);
@@ -318,8 +319,8 @@ function addDialog(target) {
     const b = $('.primary', dlg); b.disabled = true; $('.err', dlg).textContent = ''; $('#hits').textContent = '検索しています…';
     try {
       const hits = await api('GET', `/vndb/search?q=${encodeURIComponent(e.target.q.value)}`);
-      $('#hits').innerHTML = hits.length ? hits.map((h, i) => { const dup = state.games.some((g) => g.vndb_id === h.vndb_id); return `<div class="hit">${cover(h, false)}<div><b>${esc(h.title)}</b><br><span class="sub">${esc([h.brand, h.released].filter(Boolean).join('・'))}</span></div><button data-hit="${i}" ${dup ? 'disabled' : ''}>${dup ? '登録済み' : '選ぶ'}</button></div>`; }).join('') : '<p class="sub">見つかりませんでした。別の表記で探すか、手入力で追加してください。</p>';
-      $('#hits').onclick = (ev) => { const h = ev.target.closest('[data-hit]'); if (!h) return; if (!target) return importForm(hits[h.dataset.hit], h); h.disabled = true; api('POST', `/games/${target.id}/link`, { vndb_id: hits[h.dataset.hit].vndb_id }).then(async () => { dlg.close(); await refresh(); toast('結びつけました'); }, (x) => { h.disabled = false; $('.err', dlg).textContent = x.message; }); };
+      $('#hits').innerHTML = hits.length ? hits.map((h, i) => { const dup = state.games.some((g) => g.vndb_id === h.vndb_id); return `<div class="hit">${cover(h, false)}<div><b>${esc(h.title)}</b><br><span class="sub">${esc([h.brand, h.released].filter(Boolean).join('・'))}</span></div><button data-hit="${i}" ${dup && !merge ? 'disabled' : ''}>${dup ? (merge ? '登録済みとまとめる' : '登録済み') : '選ぶ'}</button></div>`; }).join('') : '<p class="sub">見つかりませんでした。別の表記で探すか、手入力で追加してください。</p>';
+      $('#hits').onclick = (ev) => { const h = ev.target.closest('[data-hit]'); if (!h) return; if (!target) return importForm(hits[h.dataset.hit], h); h.disabled = true; api('POST', `/games/${target.id}/link`, { vndb_id: hits[h.dataset.hit].vndb_id }).then(async (r) => { dlg.close(); if (r.id !== target.id) location.hash = `#/game/${r.id}`; await refresh(); toast(r.id === target.id ? '結びつけました' : '1つにまとめました'); }, (x) => { h.disabled = false; $('.err', dlg).textContent = x.message; }); };
     } catch (x) { $('#hits').textContent = ''; $('.err', dlg).textContent = x.message; } finally { b.disabled = false; }
   };
 }

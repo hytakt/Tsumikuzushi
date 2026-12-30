@@ -303,6 +303,24 @@ export function openStore(file) {
       need('games', id, '作品');
       run("UPDATE games SET vndb_id = ?, brand = CASE WHEN brand = '' THEN ? ELSE brand END, released = COALESCE(released, ?), length_minutes = COALESCE(length_minutes, ?), cover_nsfw = ? WHERE id = ?", vn.vndb_id, vn.brand ?? '', vn.released ?? null, vn.length_minutes ?? null, vn.nsfw ? 1 : 0, id);
     },
+    // 二重に登録された作品を1つにする。from の記録を to に移してから from を消す
+    mergeGame(from, to) {
+      const a = need('games', from, '作品'), b = need('games', to, '作品');
+      if (get('SELECT 1 AS hit FROM play_sessions WHERE game_id = ? AND running = 1', from)) throw new InputError('計測中の作品はまとめられません');
+      const join = (k) => [b[k], a[k]].filter((t) => t.trim()).join('\n');
+      tx(() => {
+        update('games', to, {
+          exe_paths: join('exe_paths'), review: join('review'), resume_note: join('resume_note'), order_note: join('order_note'),
+          score: b.score ?? a.score, purchased_on: b.purchased_on ?? a.purchased_on, store: b.store || a.store, format: b.format || a.format, completed_on: b.completed_on ?? a.completed_on,
+          past_seconds: Math.max(a.past_seconds, b.past_seconds), past_last: [a.past_last, b.past_last].filter(Boolean).sort().pop() ?? null,
+        });
+        run('UPDATE play_sessions SET game_id = ?, route_id = NULL WHERE game_id = ?', to, from);
+        run('UPDATE found_games SET game_id = ? WHERE game_id = ?', to, from);
+        run('UPDATE OR IGNORE plans SET key = ? WHERE key = ?', `g:${to}`, `g:${from}`);
+        run('DELETE FROM plans WHERE key = ?', `g:${from}`);
+        run('DELETE FROM games WHERE id = ?', from);
+      });
+    },
     setCover: (id, cover) => update('games', id, { cover }),
     // Windowsの起動履歴にあった時間。二重に数えないよう、計測を始める前の作品にだけ入れる
     setPast(id, past) {

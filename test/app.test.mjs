@@ -416,6 +416,7 @@ test('同名の作品は圧倒的に有名な方だけを選び、迷うとき�
   const v = (id, votes, ...names) => ({ vndb_id: id, votes, names });
   assert.equal(pick('桜の詩', [v('a', 900, '桜の詩 −森の上−'), v('b', 20, '桜の詩 -春-')]).vndb_id, 'a');
   assert.equal(pick('桜の詩', [v('a', 90, '桜の詩 -森-'), v('b', 60, '桜の詩 -春-')]), null);
+  assert.equal(pick('桜の詩', [v('d', 900, '桜の詩－森の上を舞う－'), v('e', 60, '桜の詩 追加ディスク')]).vndb_id, 'd');
   assert.equal(pick('十字〜路', [v('c', 9, '十字〜路')]).vndb_id, 'c');
 });
 
@@ -434,4 +435,9 @@ test('選んだ作品をまとめてコンプ登録し、形跡から登録し�
   await sc.link(g, 'v3');
   assert.deepEqual([one(s, g).vndb_id, one(s, g).brand, one(s, g).routes.length], ['v3', 'K', 1]);
   await assert.rejects(sc.link(id, 'v3'), /登録済み/);
+  // 二重に登録されていたら、記録を移して1つにする
+  const dup = s.createGame({ title: '冬', exe_paths: 'C:\\w\\a.exe', review: 'よい' });
+  s.addSession(dup, { started_at: '2026-01-01T00:00:00Z', minutes: 30 });
+  assert.equal((await sc.link(dup, 'v3')).id, g);
+  assert.deepEqual([s.games().some((x) => x.id === dup), one(s, g).exe_paths, one(s, g).review, one(s, g).total_seconds], [false, 'C:\\w\\a.exe', 'よい', 1800]);
 });

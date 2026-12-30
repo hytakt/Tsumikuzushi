@@ -12,7 +12,7 @@ import { parseExePaths } from './watcher.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../scripts/scan.ps1', import.meta.url));
 const DAY = 86400000;
-const RULE = 5; // 探し方を変えたら増やす。次の起動で探し直す
+const RULE = 6; // 探し方を変えたら増やす。次の起動で探し直す
 const PRESETS = JSON.parse(readFileSync(new URL('../presets/routes.json', import.meta.url), 'utf8'));
 const RULES = JSON.parse(readFileSync(new URL('../presets/progress.json', import.meta.url), 'utf8'));
 
@@ -36,7 +36,7 @@ export const windowsProbe = {
 export const guessStatus = (past, now = Date.now()) => (!past?.runs && !past?.last ? 'backlog' : past.last && now - new Date(past.last) < 30 * DAY ? 'playing' : 'paused');
 
 // 「題名 -副題-」は題名だけでも同じ作品とみなす
-const baseTitle = (t) => t.split(/\s*[〜～]|\s+[-－−–—]/)[0];
+const baseTitle = (t) => t.split(/\s*[〜～－−–—―]|\s+-/)[0];
 export const isSame = (name, vn) => { const n = normalize(name); return vn.names.some((t) => normalize(t) === n || normalize(baseTitle(t)) === n); };
 // 候補から1つに決める。同じ題名が複数あるときは、圧倒的によく知られているものだけを選ぶ
 export function pick(name, hits) {
@@ -112,13 +112,19 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
 
   // 題名のまま登録された作品を、あとからVNDBと結びつける
   async function link(id, vn) {
-    const other = store.get('SELECT title FROM games WHERE vndb_id = ? AND id <> ?', vn.vndb_id, id);
-    if (other) throw new InputError(`その作品は『${other.title}』として登録済みです`);
+    const other = store.get('SELECT id, title FROM games WHERE vndb_id = ? AND id <> ?', vn.vndb_id, id);
     const g = store.game(id), had = store.get('SELECT 1 AS hit FROM routes WHERE game_id = ?', id);
+    if (other) {
+      // 同じ作品が二重に登録されている。ルートを持たない方の記録を、もう片方へ移して1つにする
+      if (g.vndb_id || had) throw new InputError(`その作品は『${other.title}』として登録済みです`);
+      store.mergeGame(id, other.id);
+      return { id: other.id };
+    }
     store.linkGame(id, vn);
     if (!had) store.replaceRoutes(id, routeCandidates(await vndb.characters(vn.vndb_id)), { state: 'auto' });
     applyPresets();
     if (!g.cover) await saveCover(id, vn);
+    return { id };
   }
   async function linkUnknown() {
     if (store.setting('link_rule') === RULE) return;
