@@ -469,6 +469,7 @@ async function researchDialog(g) {
   const manual = (auto) => {
     shell(`<p class="sub">依頼文をコピーしてClaudeを開きます。貼り付けて送り、返ってきた答えを全部コピーして、下に貼り付けてください。</p>${editionField}
       <div><button data-copy>コピーしてClaudeを開く</button></div><label>Claudeの答え<textarea name="answer" rows="7"></textarea></label>`, `${auto ? '<button data-again>自動で調べる</button>' : ''}<button class="primary" data-read>内容を確認する</button>`);
+    if (!auto) $('.err', dlg).insertAdjacentHTML('beforebegin', '<p class="sub">ボタン1つで自動にするには、アプリのフォルダにある claude-setup.bat をダブルクリックして、Claude Codeを入れてログインしてください（有料プランが必要です）。終わったら、この画面を開き直すと切り替わります。</p>');
     $('[data-copy]', dlg).onclick = async () => { try { await copy(buildResearch(g, edition()), '', dlg); window.open('https://claude.ai/new', '_blank', 'noopener'); toast('コピーしました。開いた画面に貼り付けて送ってください'); } catch (x) { err(x); } };
     $('[data-read]', dlg).onclick = () => { try { preview(parseRoutes($('[name=answer]', dlg).value)); } catch (x) { err(x); } };
     if (auto) $('[data-again]', dlg).onclick = () => choose();

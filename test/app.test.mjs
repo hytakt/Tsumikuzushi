@@ -554,7 +554,8 @@ test('調べた答えを確かめてから取り込み、おかしな答えは�
 });
 
 test('Claude Codeがあれば自動で調べ、なければ無いと答える', async () => {
-  const { createResearch } = await import('../src/research.mjs');
+  const { createResearch, withPlaces } = await import('../src/research.mjs');
+  assert.match(withPlaces({ Path: 'X' }).Path, /^X.+local.bin/); assert.equal(withPlaces({ Path: 'X' }).PATH, undefined);
   const dir = mkdtempSync(join(tmpdir(), 'cl-')), fake = join(dir, 'fake.mjs'), node = `"${process.execPath}" "${fake}"`;
   writeFileSync(fake, `let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{if(process.argv[2]==='bad'){console.error('not logged in');process.exit(1)}console.log(JSON.stringify({result:'\`\`\`json\\n'+JSON.stringify({routes:[{name:s.includes('夏の話')&&s.includes('PSP')?'届いた':'届かない'}]})+'\\n\`\`\`'}))})`);
   const s = openStore(':memory:'), g = s.createGame({ title: '夏の話' });
@@ -565,7 +566,7 @@ test('Claude Codeがあれば自動で調べ、なければ無いと答える', 
   assert.equal((await until(ok)).result.routes[0].name, '届いた');
   const ng = createResearch({ store: s, command: `${node} bad`, check: 'tsumi-no-such-command' });
   assert.equal((await ng.state(g)).cli, false);
-  ng.start(g); assert.match((await until(ng)).error, /not logged in/);
+  ng.start(g); assert.match((await until(ng)).error, /claude-setup\.bat/);
 });
 
 test('別の版に付け替えると、点数や同じ名前のルートの進み具合は残る。起動時の付け替えは一度だけ', async () => {

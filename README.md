@@ -28,6 +28,7 @@
 | `setup.bat` | 初回の準備と起動 |
 | `start.bat` | 起動 |
 | `start-lan.bat` | 同じWi-Fiのスマホからも開けるように起動。URLは「設定」に表示 |
+| `claude-setup.bat` | 「ルートを調べて作る」を自動にする準備。Claude Codeをwingetで入れてログインする |
 | `shortcut.bat` | デスクトップに起動用のショートカットを作る。黒い画面を出さずに起動する |
 | `autostart-on.bat` / `autostart-off.bat` | Windowsログイン時の自動起動を入れる / 切る |
 
