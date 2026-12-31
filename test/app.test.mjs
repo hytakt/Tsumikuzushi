@@ -518,3 +518,24 @@ test('NeXAS：台本ごとの既読から、ルートのクリアと途中を判
   assert.deepEqual([p.done, p.started, p.routes, p.percent], [['A'], ['B'], { A: 100, B: 25 }, 62.5]);
   assert.equal(nexasRead(Buffer.alloc(200, 255)), null);
 });
+
+test('点数：同点の順位、ブランドの中央値、分布、前後の作品', async () => {
+  const { byBrand, histogram, mean, median, place, rank } = await import('../public/rank.js');
+  const g = (id, title, brand, score) => ({ id, title, brand, score }), games = [g(1, 'い', 'K', 90), g(2, 'あ', 'K', 90), g(3, 'う', 'L', 80), g(4, 'え', 'K', 50), g(5, 'お', 'M', null), g(6, 'か', '', 100)];
+  assert.deepEqual(rank(games).map((x) => [x.rank, x.title]), [[1, 'か'], [2, 'あ'], [2, 'い'], [4, 'う'], [5, 'え']]);
+  assert.deepEqual(byBrand(games).map((b) => [b.rank, b.name, b.median, b.count]), [[1, 'K', 90, 3], [2, 'L', 80, 1]]);
+  assert.deepEqual([median([]), median([1, 4]), mean([1, 2])], [null, 2.5, 1.5]);
+  assert.deepEqual(histogram([0, 9, 10, 100, 99]), [2, 1, 0, 0, 0, 0, 0, 0, 0, 2]);
+  const p = place(games, 5, 85); assert.deepEqual([p.rank, p.total, p.above.title, p.below.title, p.same.length], [4, 6, 'い', 'う', 0]);
+  assert.equal(place(games, 1, 90).rank, 2); // 自分自身とは比べない
+});
+
+test('点数と一言を保存し、消せる。範囲外は受け付けない', () => {
+  const s = openStore(':memory:'), a = s.createGame({ title: '夏' });
+  s.updateGame(a, { score: '88', comment: '泣いた' });
+  assert.deepEqual([one(s, a).score, one(s, a).comment], [88, '泣いた']);
+  assert.throws(() => s.updateGame(a, { score: 101 }));
+  const t = openStore(':memory:'); t.importAll(JSON.parse(JSON.stringify(s.exportAll()))); assert.equal(one(t, a).comment, '泣いた');
+  const old = s.exportAll(); old.games.forEach((g) => delete g.comment); t.importAll(old); assert.equal(one(t, a).comment, '');
+  s.updateGame(a, { score: null }); assert.equal(one(s, a).score, null);
+});

@@ -6,7 +6,7 @@ const LENGTH = { short: '800〜1200字', normal: '1500〜2500字', long: '3000�
 export function buildPrompt(g, memos, { spoiler = false, length = 'normal' } = {}) {
   const routes = g.routes.filter((r) => spoiler || !r.spoiler);
   const label = (id) => { const r = g.routes.find((x) => x.id === id); return !r ? '' : !spoiler && r.spoiler ? '（ネタバレになるルートの話）' : `（${r.name}ルートの話）`; };
-  const facts = [['作品名', g.title], ['ブランド', g.brand], ['発売日', g.released], ['点数', g.score === null ? '' : `${g.score}点（100点満点）`],
+  const facts = [['作品名', g.title], ['ブランド', g.brand], ['発売日', g.released], ['点数', g.score === null ? '' : `${g.score}点（100点満点）`], ['一言', g.comment],
     ['プレイ時間', g.total_seconds >= 3600 ? `約${Math.round(g.total_seconds / 3600)}時間` : ''], ['状態', g.status === 'complete' ? 'コンプ済み' : 'まだコンプしていない'],
     ['ルート名・キャラ名', routes.map((r) => r.name).join('、')]].filter(([, v]) => v);
   const talk = [...(g.review ? [{ body: g.review }] : []), ...g.routes.filter((r) => r.review).map((r) => ({ route_id: r.id, body: r.review })), ...memos];

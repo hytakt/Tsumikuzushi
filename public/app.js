@@ -1,3 +1,4 @@
+import { byBrand, histogram, mean, median, place, rank } from './rank.js';
 import { buildPrompt, parseArticle, toHtml } from './article.js';
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -7,7 +8,7 @@ const SOURCE = { auto: '自動', timer: 'タイマー', manual: '手入力' };
 const ROLE = { primary: 'メインキャラ', main: '主人公', side: 'サブキャラ', appears: '登場のみ' };
 
 let state, clockSkew = 0;
-const ui = { size: 'any', more: false, picking: false, picked: new Set(), tab: 'all', q: '', sort: 'recent', revealed: new Set(), year: new Date().getFullYear() };
+const ui = { size: 'any', more: false, picking: false, picked: new Set(), tab: 'all', q: '', sort: 'recent', revealed: new Set(), year: new Date().getFullYear(), rankBy: 'game', rankDone: false };
 
 async function api(method, path, body) {
   let res;
@@ -172,12 +173,13 @@ async function gamePage(id) {
   if (!g) return '<p class="empty">この作品は見つかりませんでした。<a href="#/">本棚に戻る</a></p>';
   const sessions = await api('GET', `/games/${g.id}/sessions`);
   const on = state.running.find((s) => s.game_id === g.id);
-  const facts = [['購入', [g.purchased_on && day(`${g.purchased_on}T00:00`), g.store, { dl: 'DL版', package: 'パッケージ版' }[g.format]].filter(Boolean).join('・')], ['発売', g.released], ['使い始める前', g.past_seconds ? `${hours(g.past_seconds)}（ゲームやWindowsの記録から）` : ''], ['進み具合', progressText(g)], ['最後のセーブ', g.progress ? day(g.progress.savedAt) : ''], ['プレイ時間', hours(g.total_seconds) + (g.length_minutes ? ` / 目安 ${hours(g.length_minutes * 60)}` : '')], ['コンプ', g.completed_on && day(`${g.completed_on}T00:00`)], ['点数', g.score === null ? '' : `${g.score}点`]].filter(([, v]) => v);
+  const facts = [['購入', [g.purchased_on && day(`${g.purchased_on}T00:00`), g.store, { dl: 'DL版', package: 'パッケージ版' }[g.format]].filter(Boolean).join('・')], ['発売', g.released], ['使い始める前', g.past_seconds ? `${hours(g.past_seconds)}（ゲームやWindowsの記録から）` : ''], ['進み具合', progressText(g)], ['最後のセーブ', g.progress ? day(g.progress.savedAt) : ''], ['プレイ時間', hours(g.total_seconds) + (g.length_minutes ? ` / 目安 ${hours(g.length_minutes * 60)}` : '')], ['コンプ', g.completed_on && day(`${g.completed_on}T00:00`)]].filter(([, v]) => v);
   return `<section class="head"><div>${cover(g, false)}</div><div class="stack" style="align-content:start">
       <div><h1>${esc(g.title)}</h1><p class="sub">${esc(g.brand)}${g.vndb_id ? ` <a href="https://vndb.org/${esc(g.vndb_id)}" target="_blank" rel="noreferrer">VNDB</a>` : ''}${g.routes_source ? ` <a href="${esc(g.routes_source)}" target="_blank" rel="noreferrer">攻略ページ（ネタバレあり）</a>` : ''}</p></div>
       <div class="row"><select data-game-status aria-label="状態" style="width:auto">${options(STATUS, g.status)}</select>
         ${on ? `<button class="primary" data-act="stop" data-id="${on.id}" ${on.source === 'auto' ? 'disabled' : ''}>${on.source === 'auto' ? '自動で計測中' : '計測を止める'}</button>` : '<button class="primary" data-act="timer">計測を始める</button>'}
         <button data-act="edit">作品を編集</button>${g.vndb_id ? '' : '<button data-act="relink">VNDBと結びつける</button>'}</div>
+      ${g.score === null ? '<div><button data-act="score">点数をつける</button></div>' : `<div class="myscore"><span class="num"><b>${g.score}</b>点</span><span class="sub num"><a href="#/rank">${(({ rank: n, total }) => `${total}本中${n}位`)(place(state.games, g.id, g.score))}</a></span><button class="text" data-act="score">点数を直す</button>${g.comment ? `<p>${esc(g.comment)}</p>` : ''}</div>`}
       <dl class="facts num">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></div></section>
     <section><div class="row between"><h2>再開メモ</h2><button class="text" data-act="note">メモを書く</button></div>${message(g)}</section>
     <section><div class="row between"><h2>ルート${tentative(g) ? ' <span class="badge">仮</span>' : rate(g) === null ? '' : ` <span class="num">達成率 ${rate(g)}%</span>`}</h2><button data-act="route-add">ルートを追加</button></div>
@@ -218,6 +220,45 @@ async function statsPage() {
 
 /* ---------- 設定 ---------- */
 const WATCH = { ok: '動いています。登録したexeの起動を15秒ごとに確認します。', starting: '準備中です。', unsupported: 'Windowsで動かしたときだけ使えます。タイマーと手入力は使えます。', error: 'プロセス一覧を取得できていません。30秒ごとに再試行します。' };
+/* ---------- 点数 ---------- */
+function rankPage() {
+  const all = state.games.filter((g) => g.score !== null), list = rank(all.filter((g) => !ui.rankDone || g.status === 'complete')), v = list.map((g) => g.score);
+  const open = state.games.filter((g) => g.score === null && g.status === 'complete');
+  const fmt = (n) => (Number.isInteger(n) ? n : n.toFixed(1)), meter = (n) => `<span class="meter" aria-hidden="true"><i style="width:${n}%"></i></span>`;
+  const tab = (k, l) => `<button data-act="rank-by" data-v="${k}" aria-pressed="${ui.rankBy === k}">${l}</button>`;
+  const none = (t) => `<p class="empty">${t}</p>`;
+  const table = {
+    game: () => list.length ? `<ol class="rank">${list.map((g) => `<li>${`<span class="no num ${g.rank <= 3 ? 'hi' : ''}">${g.rank}</span>`}<a href="#/game/${g.id}" tabindex="-1" aria-hidden="true">${cover(g, false)}</a><div class="what"><a href="#/game/${g.id}"><b>${esc(g.title)}</b></a><span class="sub">${esc([g.brand, g.released?.slice(0, 4), g.status === 'complete' ? '' : STATUS[g.status]].filter(Boolean).join('・'))}</span>${g.comment ? `<p>${esc(g.comment)}</p>` : ''}</div><button class="pt num" data-act="score" data-id="${g.id}" aria-label="${esc(g.title)}の点数を直す。今は${g.score}点">${g.score}<small>点</small>${meter(g.score)}</button></li>`).join('')}</ol>` : none(all.length ? 'コンプした作品には、まだ点数がありません。「コンプした作品だけ」を外すと、ほかの作品も並びます。' : '点数をつけると、ここに高い順で並びます。'),
+    brand: () => { const b = byBrand(list); return b.length ? `<ol class="rank plain">${b.map((x) => `<li><span class="no num ${x.rank <= 3 ? 'hi' : ''}">${x.rank}</span><div class="what"><b>${esc(x.name)}</b><span class="sub">${x.games.map((g) => `<a href="#/game/${g.id}">${esc(g.title)}</a> ${g.score}点`).join('、')}</span></div><span class="pt num">${fmt(x.median)}<small>点</small>${meter(x.median)}<small>${x.count}本</small></span></li>`).join('')}</ol><p class="sub">ブランドの点数は中央値です。1本だけのブランドも入っています。</p>` : none('作品に点数をつけると、ブランドの順位が出ます。'); },
+    route: () => { const r = rank(state.games.flatMap((g) => g.routes.filter((x) => x.score !== null && !masked(x)).map((x) => ({ ...x, game: g })))); return r.length ? `<ol class="rank plain">${r.map((x) => `<li><span class="no num ${x.rank <= 3 ? 'hi' : ''}">${x.rank}</span><div class="what"><b>${esc(x.name)}</b><span class="sub"><a href="#/game/${x.game.id}">${esc(x.game.title)}</a></span>${x.review ? `<p>${esc(x.review.split('\n')[0].slice(0, 100))}</p>` : ''}</div><span class="pt num">${x.score}<small>点</small>${meter(x.score)}</span></li>`).join('')}</ol>` : none('作品ページでルート名を押すと、ルートごとに点数をつけられます。'); },
+  }[ui.rankBy]();
+  const h = histogram(v), max = Math.max(1, ...h);
+  return `<h1>点数</h1>
+    ${open.length ? `<section style="margin-top:20px"><h2>まだ点数がない作品 <span class="sub num">コンプ済み ${open.length}本</span></h2><div class="wlist">${open.map((g) => `<div class="wrow">${cover(g, false)}<span class="row between"><b>${esc(g.title)}</b><button data-act="score" data-id="${g.id}">点数をつける</button></span></div>`).join('')}</div></section>` : ''}
+    <section style="margin-top:28px"><div class="row between"><h2>順位表</h2><label class="check"><input type="checkbox" id="rank-done" ${ui.rankDone ? 'checked' : ''}>コンプした作品だけ</label></div>
+      <div class="tabs" style="margin:12px 0">${tab('game', '作品')}${tab('brand', 'ブランド')}${tab('route', 'ルート')}</div>${table}</section>
+    ${v.length ? `<section><h2>点数の分布</h2><div class="totals num"><div><b>${fmt(median(v))}点</b><span class="sub">中央値</span></div><div><b>${mean(v).toFixed(1)}点</b><span class="sub">平均</span></div><div><b>${v.length}本</b><span class="sub">点数をつけた作品</span></div></div>
+      <div class="months num hist" role="img" aria-label="${h.map((n, i) => (n ? `${i * 10}点台${n}本` : '')).filter(Boolean).join('、')}">${h.map((n, i) => `<div class="m"><div class="bars"><span>${n || ''}<i style="height:${(n / max) * 84}%"></i></span></div><span class="sub">${i * 10}〜</span></div>`).join('')}</div></section>` : ''}`;
+}
+function scoreForm(g) {
+  const start = g.score ?? 70;
+  const f = form(esc(g.title), `<div class="scorein"><input type="range" min="0" max="100" value="${start}" aria-label="点数のつまみ" data-slide><label>点数（0〜100）<input type="number" name="score" min="0" max="100" inputmode="numeric" value="${g.score ?? ''}" placeholder="${start}"></label></div>
+    <p class="sub num" data-place aria-live="polite"></p>
+    <label>一言（順位表に出ます）<input name="comment" maxlength="200" value="${esc(g.comment)}"></label>`, async (d) => {
+    if (d.get('score') === '') throw new Error('点数を入れてください');
+    await api('PATCH', `/games/${g.id}`, { score: d.get('score'), comment: d.get('comment') }); toast(`${d.get('score')}点にしました`);
+  }, g.score === null ? {} : { danger: { label: '点数を消す', confirm: 'もう一度押すと消えます', run: () => api('PATCH', `/games/${g.id}`, { score: null }) } });
+  const slide = $('[data-slide]', f), n = f.elements.score;
+  const show = () => {
+    const s = n.value === '' ? null : Number(n.value), t = $('[data-place]', f);
+    if (s === null || !(s >= 0 && s <= 100)) { t.textContent = 'つまみを動かすか、数字を入れてください。'; return; }
+    const p = place(state.games, g.id, s), near = [p.above && `上：『${p.above.title}』${p.above.score}点`, p.same.length && `同点：『${p.same[0].title}』${p.same.length > 1 ? `ほか${p.same.length - 1}本` : ''}`, p.below && `下：『${p.below.title}』${p.below.score}点`].filter(Boolean);
+    t.textContent = `${p.total}本中${p.rank}位${near.length ? `（${near.join('、')}）` : ''}`;
+  };
+  slide.oninput = () => { n.value = slide.value; show(); }; n.oninput = () => { if (n.value !== '') slide.value = n.value; show(); };
+  show(); n.focus();
+}
+
 /* ---------- 感想と記事 ---------- */
 function writeList() {
   const row = (g) => `<a class="wrow" href="#/write/${g.id}">${cover(g, false)}<span><b>${esc(g.title)}</b><br><span class="sub">${esc([g.memo_count ? `メモ${g.memo_count}件` : '', g.article ? (g.article.url ? '公開済み' : '記事の下書きあり') : ''].filter(Boolean).join('・') || g.brand)}</span></span></a>`;
@@ -335,7 +376,7 @@ async function render() {
   const [, page, id] = location.hash.split('/');
   document.querySelectorAll('.top nav a').forEach((a) => a.toggleAttribute('aria-current', a.hash === `#/${page === 'game' ? '' : page === 'played' ? 'found' : page ?? ''}`));
   let html;
-  try { html = page === 'game' ? await gamePage(id) : page === 'write' ? (id ? await writePage(id) : writeList()) : page === 'stats' ? await statsPage() : page === 'played' ? await playedPage() : page === 'next' ? await nextPage() : page === 'found' ? await foundPage() : page === 'settings' ? settingsPage() : library(); }
+  try { html = page === 'game' ? await gamePage(id) : page === 'rank' ? rankPage() : page === 'write' ? (id ? await writePage(id) : writeList()) : page === 'stats' ? await statsPage() : page === 'played' ? await playedPage() : page === 'next' ? await nextPage() : page === 'found' ? await foundPage() : page === 'settings' ? settingsPage() : library(); }
   catch (e) { html = `<p class="err">${esc(e.message)}</p>`; }
   if (no !== renderNo) return;
   const scroll = $('.chart')?.scrollLeft;
@@ -487,6 +528,8 @@ const actions = {
   tap: (b) => { const id = b.dataset.v; if (!tap.picked.delete(id)) tap.picked.set(id, 1); b.classList.toggle('picked'); b.setAttribute('aria-pressed', tap.picked.has(id)); $('.tapbar').hidden = !tap.picked.size; $('.tapbar').innerHTML = tapBar(); },
   'tap-add': async (b) => { const { count } = await api('POST', '/played', { ids: [...tap.picked.keys()], status: b.dataset.v }); tap.picked.clear(); toast(`${count}本の登録を始めました。表紙などを取りながら進めます`); await refresh(); },
   relink: (b, g) => linkDialog(g),
+  score: (b, g) => scoreForm(b.dataset.id ? game(b.dataset.id) : g),
+  'rank-by': (b) => { ui.rankBy = b.dataset.v; render(); },
   talk: () => { if (talk.on) talkStop(); else talkStart(); },
   'memo-add': async () => { const t = $('#memo-text'); await api('POST', `/games/${write.id}/memos`, { body: t.value, route_id: Number($('#memo-route')?.value.trim()) || null }); t.value = ''; await refresh(); toast('感想を残しました'); },
   'memo-edit': (b) => memoForm(write.memos.find((m) => m.id === Number(b.dataset.id))),
@@ -527,7 +570,8 @@ document.addEventListener('input', (e) => {
 document.addEventListener('change', async (e) => {
   const t = e.target;
   try {
-    if (t.id === 'w-spoiler') write.spoiler = t.checked;
+    if (t.id === 'rank-done') { ui.rankDone = t.checked; render(); }
+    else if (t.id === 'w-spoiler') write.spoiler = t.checked;
     else if (t.id === 'w-length') write.length = t.value;
     else if (t.id === 'a-url') { await api('PUT', `/games/${write.id}/article`, { url: t.value }); await load(); toast('URLを保存しました'); }
     else if (t.id === 'size') { ui.size = t.value; ui.more = false; render(); }

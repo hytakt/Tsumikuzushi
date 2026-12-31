@@ -132,7 +132,7 @@ const flag = (v) => (v ? 1 : 0);
 const GAME_FIELDS = {
   title: required('タイトル'), brand: text(300), status: oneOf(GAME_STATUS), purchased_on: date,
   store: text(300), format: oneOf(['', 'dl', 'package']), released: (v) => (v ? text(20)(v) : null),
-  length_minutes: int(0, 100000, '想定プレイ時間'), score: int(0, 100, '点数'), review: text(50000),
+  length_minutes: int(0, 100000, '想定プレイ時間'), score: int(0, 100, '点数'), comment: text(200), review: text(50000),
   resume_note: text(5000), order_note: text(5000), exe_paths: text(5000), completed_on: date,
 };
 const ROUTE_FIELDS = {
@@ -161,6 +161,7 @@ export function openStore(file) {
     db.exec("ALTER TABLE games ADD COLUMN routes_state TEXT NOT NULL DEFAULT 'ok'; ALTER TABLE games ADD COLUMN routes_source TEXT; UPDATE games SET routes_state = 'auto' WHERE vndb_id IS NOT NULL AND id IN (SELECT game_id FROM found_games WHERE state = 'added');");
 
   if (!db.prepare('PRAGMA table_info(games)').all().some((c) => c.name === 'progress')) db.exec('ALTER TABLE games ADD COLUMN progress TEXT;');
+  if (!db.prepare('PRAGMA table_info(games)').all().some((c) => c.name === 'comment')) db.exec("ALTER TABLE games ADD COLUMN comment TEXT NOT NULL DEFAULT '';");
 
   const all = (sql, ...p) => db.prepare(sql).all(...p);
   const get = (sql, ...p) => db.prepare(sql).get(...p);
@@ -332,7 +333,7 @@ export function openStore(file) {
       tx(() => {
         update('games', to, {
           exe_paths: join('exe_paths'), review: join('review'), resume_note: join('resume_note'), order_note: join('order_note'),
-          score: b.score ?? a.score, purchased_on: b.purchased_on ?? a.purchased_on, store: b.store || a.store, format: b.format || a.format, completed_on: b.completed_on ?? a.completed_on,
+          score: b.score ?? a.score, comment: b.comment || a.comment, purchased_on: b.purchased_on ?? a.purchased_on, store: b.store || a.store, format: b.format || a.format, completed_on: b.completed_on ?? a.completed_on,
           past_seconds: Math.max(a.past_seconds, b.past_seconds), past_last: [a.past_last, b.past_last].filter(Boolean).sort().pop() ?? null,
         });
         run('UPDATE play_sessions SET game_id = ?, route_id = NULL WHERE game_id = ?', to, from);
