@@ -156,7 +156,7 @@ export function openStore(file) {
   // 1.0 からの移行：このアプリを使う前のプレイ時間
   if (!db.prepare('PRAGMA table_info(games)').all().some((c) => c.name === 'past_seconds'))
     db.exec('ALTER TABLE games ADD COLUMN past_seconds INTEGER NOT NULL DEFAULT 0; ALTER TABLE games ADD COLUMN past_last TEXT;');
-  // routes_state: auto=VNDBのキャラから作った仮 / preset=調べた案 / edited=手を入れた仮 / ok=確定
+  // routes_state: auto=VNDBのキャラから作った仮 / preset=調べた案 / searched=調べて作った / edited=手を入れた仮 / ok=確定
   if (!db.prepare('PRAGMA table_info(games)').all().some((c) => c.name === 'routes_state'))
     db.exec("ALTER TABLE games ADD COLUMN routes_state TEXT NOT NULL DEFAULT 'ok'; ALTER TABLE games ADD COLUMN routes_source TEXT; UPDATE games SET routes_state = 'auto' WHERE vndb_id IS NOT NULL AND id IN (SELECT game_id FROM found_games WHERE state = 'added');");
 
@@ -210,7 +210,7 @@ export function openStore(file) {
     if (loop) throw new InputError('解放条件が循環しています（お互いをクリアしないと進めません）');
   }
 
-  const markEdited = (gameId) => run("UPDATE games SET routes_state = 'edited' WHERE id = ? AND routes_state IN ('auto', 'preset')", gameId);
+  const markEdited = (gameId) => run("UPDATE games SET routes_state = 'edited' WHERE id = ? AND routes_state IN ('auto', 'preset', 'searched')", gameId);
 
   const store = {
     // 仮のルートを差し替える。同じ名前のルートの進捗と、手を入れたルートは残す
@@ -325,6 +325,12 @@ export function openStore(file) {
       need('games', id, '作品');
       run("UPDATE games SET vndb_id = ?, brand = CASE WHEN brand = '' THEN ? ELSE brand END, released = COALESCE(released, ?), length_minutes = COALESCE(length_minutes, ?), cover_nsfw = ? WHERE id = ?", vn.vndb_id, vn.brand ?? '', vn.released ?? null, vn.length_minutes ?? null, vn.nsfw ? 1 : 0, id);
     },
+    // 同じ作品の別の版（リメイクと原作など）に付け替える。点数・感想・プレイ記録はそのまま残る
+    relinkGame(id, vn) {
+      need('games', id, '作品');
+      update('games', id, { vndb_id: vn.vndb_id, title: vn.title, brand: vn.brand ?? '', released: vn.released ?? null, length_minutes: vn.length_minutes ?? null, cover: null, cover_nsfw: vn.nsfw ? 1 : 0, routes_source: null });
+    },
+    clearOrderNote(id) { run("UPDATE games SET order_note = '' WHERE id = ?", id); },
     // 二重に登録された作品を1つにする。from の記録を to に移してから from を消す
     mergeGame(from, to) {
       const a = need('games', from, '作品'), b = need('games', to, '作品');

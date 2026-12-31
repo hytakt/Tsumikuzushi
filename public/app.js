@@ -1,4 +1,5 @@
 import { byBrand, histogram, mean, median, place, rank } from './rank.js';
+import { buildResearch, checkRoutes, parseRoutes } from './research.js';
 import { buildPrompt, parseArticle, toHtml } from './article.js';
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -175,15 +176,15 @@ async function gamePage(id) {
   const on = state.running.find((s) => s.game_id === g.id);
   const facts = [['購入', [g.purchased_on && day(`${g.purchased_on}T00:00`), g.store, { dl: 'DL版', package: 'パッケージ版' }[g.format]].filter(Boolean).join('・')], ['発売', g.released], ['使い始める前', g.past_seconds ? `${hours(g.past_seconds)}（ゲームやWindowsの記録から）` : ''], ['進み具合', progressText(g)], ['最後のセーブ', g.progress ? day(g.progress.savedAt) : ''], ['プレイ時間', hours(g.total_seconds) + (g.length_minutes ? ` / 目安 ${hours(g.length_minutes * 60)}` : '')], ['コンプ', g.completed_on && day(`${g.completed_on}T00:00`)]].filter(([, v]) => v);
   return `<section class="head"><div>${cover(g, false)}</div><div class="stack" style="align-content:start">
-      <div><h1>${esc(g.title)}</h1><p class="sub">${esc(g.brand)}${g.vndb_id ? ` <a href="https://vndb.org/${esc(g.vndb_id)}" target="_blank" rel="noreferrer">VNDB</a>` : ''}${g.routes_source ? ` <a href="${esc(g.routes_source)}" target="_blank" rel="noreferrer">攻略ページ（ネタバレあり）</a>` : ''}</p></div>
+      <div><h1>${esc(g.title)}</h1><p class="sub">${esc(g.brand)}${g.vndb_id ? ` <a href="https://vndb.org/${esc(g.vndb_id)}" target="_blank" rel="noreferrer">VNDB</a> <button class="text" data-act="relink">別の版に変える</button>` : ''}${g.routes_source ? ` <a href="${esc(g.routes_source)}" target="_blank" rel="noreferrer">攻略ページ（ネタバレあり）</a>` : ''}</p></div>
       <div class="row"><select data-game-status aria-label="状態" style="width:auto">${options(STATUS, g.status)}</select>
         ${on ? `<button class="primary" data-act="stop" data-id="${on.id}" ${on.source === 'auto' ? 'disabled' : ''}>${on.source === 'auto' ? '自動で計測中' : '計測を止める'}</button>` : '<button class="primary" data-act="timer">計測を始める</button>'}
         <button data-act="edit">作品を編集</button>${g.vndb_id ? '' : '<button data-act="relink">VNDBと結びつける</button>'}</div>
       ${g.score === null ? '<div><button data-act="score">点数をつける</button></div>' : `<div class="myscore"><span class="num"><b>${g.score}</b>点</span><span class="sub num"><a href="#/rank">${(({ rank: n, total }) => `${total}本中${n}位`)(place(state.games, g.id, g.score))}</a></span><button class="text" data-act="score">点数を直す</button>${g.comment ? `<p>${esc(g.comment)}</p>` : ''}</div>`}
       <dl class="facts num">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></div></section>
     <section><div class="row between"><h2>再開メモ</h2><button class="text" data-act="note">メモを書く</button></div>${message(g)}</section>
-    <section><div class="row between"><h2>ルート${tentative(g) ? ' <span class="badge">仮</span>' : rate(g) === null ? '' : ` <span class="num">達成率 ${rate(g)}%</span>`}</h2><button data-act="route-add">ルートを追加</button></div>
-      ${tentative(g) ? `<div class="pickbar row between" style="margin:10px 0 0"><span>${{ preset: `攻略情報を調べて作った案です。合っていれば確定してください。`, auto: 'VNDBのメインキャラを並べただけの仮です。攻略できないキャラや、足りないルートがあるかもしれません。', edited: '手を入れた仮のルートです。合っていれば確定してください。' }[g.routes_state]} 確定するまで達成率には数えません。</span><button class="primary" data-act="confirm">これで確定</button></div>` : ''}
+    <section><div class="row between"><h2>ルート${tentative(g) ? ' <span class="badge">仮</span>' : rate(g) === null ? '' : ` <span class="num">達成率 ${rate(g)}%</span>`}</h2><div class="row"><button data-act="research">ルートを調べて作る</button><button data-act="route-add">ルートを追加</button></div></div>
+      ${tentative(g) ? `<div class="pickbar row between" style="margin:10px 0 0"><span>${{ preset: `攻略情報を調べて作った案です。合っていれば確定してください。`, auto: 'VNDBのメインキャラを並べただけの仮です。攻略できないキャラや、足りないルートがあるかもしれません。', searched: '調べて作ったルートです。合っていれば確定してください。', edited: '手を入れた仮のルートです。合っていれば確定してください。' }[g.routes_state]} 確定するまで達成率には数えません。</span><button class="primary" data-act="confirm">これで確定</button></div>` : ''}
       ${g.order_note ? `<p class="prose" style="margin-top:8px"><span class="sub">攻略順メモ</span><br>${esc(g.order_note)}</p>` : ''}
       ${g.routes.length ? `<div class="chart" tabindex="0" aria-label="ルート図"><div class="flow"><svg aria-hidden="true"></svg>${columns(g).map((c) => `<div class="col">${c.map((r) => routeCard(g, r)).join('')}</div>`).join('')}</div></div>` : '<p class="empty">ルートを追加すると、ここに攻略の流れと達成率が出ます。</p>'}</section>
     <section><div class="row between"><h2>感想</h2><a href="#/write/${g.id}">${g.memo_count || g.article ? '感想と記事を開く' : 'しゃべって感想を残す'}</a></div>${g.review ? `<p class="prose" style="margin-top:8px">${esc(g.review)}</p>` : ''}<p class="sub">${[g.memo_count ? `メモ${g.memo_count}件` : '', g.article ? `記事『${esc(g.article.title || '題名なし')}』${g.article.url ? `（<a href="${esc(g.article.url)}" target="_blank" rel="noreferrer">公開済み</a>）` : '（下書き）'}` : ''].filter(Boolean).join('・') || (g.review ? '' : 'まだありません。')}</p></section>
@@ -337,13 +338,13 @@ function talkStart() {
 }
 function talkStop() { if (talk.on) { talk.on = false; talk.rec.stop(); } }
 
-async function copy(text, html) {
+async function copy(text, html, root = document.body) {
   try {
     if (html) await navigator.clipboard.write([new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }), 'text/html': new Blob([html], { type: 'text/html' }) })]);
     else await navigator.clipboard.writeText(text);
   } catch {
     // http で開いたスマホなど、新しい方法が使えないとき
-    const t = Object.assign(document.createElement('textarea'), { value: text }); document.body.append(t); t.select();
+    const t = Object.assign(document.createElement('textarea'), { value: text }); root.append(t); t.select();
     const put = (e) => { e.preventDefault(); e.clipboardData.setData('text/plain', text); if (html) e.clipboardData.setData('text/html', html); };
     document.addEventListener('copy', put); const ok = document.execCommand('copy'); document.removeEventListener('copy', put); t.remove();
     if (!ok) throw new Error('コピーできませんでした');
@@ -445,14 +446,59 @@ function gameForm(g) {
   };
 }
 
+/* ルートを調べて作る：Claude Codeがあれば自動、なければコピーと貼り付け */
+async function researchDialog(g) {
+  const base = `/games/${g.id}/research`, shell = (body, foot = '') => { dlg.innerHTML = `<div class="stack"><h2>ルートを調べて作る</h2>${body}<p class="err" role="alert"></p><div class="row between"><button data-close>閉じる</button><div class="row">${foot}</div></div></div>`; };
+  const err = (x) => { $('.err', dlg).textContent = x.message ?? x; }, here = () => dlg.open && dlg.dataset.research === String(g.id);
+  const edition = () => $('[name=edition]', dlg)?.value ?? '';
+  const editionField = `<label>遊んだ版や機種（分かれば）<input name="edition" maxlength="100" placeholder="例：PSP版、リメイク版"></label>`;
+  shell('<p class="sub">準備しています…</p>'); dlg.dataset.research = g.id; dlg.showModal();
+  dlg.addEventListener('close', () => { delete dlg.dataset.research; }, { once: true });
+
+  const preview = (r) => {
+    const hide = (x) => state.settings.spoiler_guard && x.spoiler && !g.routes.some((o) => o.name === x.name && o.status !== 'todo');
+    const name = (x) => (hide(x) ? '？？？' : esc(x.name));
+    shell(`<p>この内容で作ります。</p><ol class="found-routes">${r.routes.map((x) => `<li><b>${name(x)}</b>${x.requires.length ? `<br><span class="sub">先に：${x.requires.map((i) => name(r.routes[i])).join('、')}</span>` : ''}</li>`).join('')}</ol>
+      ${r.note ? `<p class="prose"><span class="sub">攻略順メモ</span><br>${esc(r.note)}</p>` : ''}
+      ${r.unsure.length ? `<div class="pickbar" style="margin:0"><b>確かめられなかったこと</b><ul>${r.unsure.map((u) => `<li>${esc(u)}</li>`).join('')}</ul></div>` : ''}
+      <p class="sub">${r.source ? `参考：<a href="${esc(r.source)}" target="_blank" rel="noreferrer">${esc(new URL(r.source).hostname)}</a>（ネタバレあり）。` : '参考にしたページは書かれていませんでした。'}今のルートと入れ替えます。進めたルートや、メモ・感想・点数があるルートは消しません。${g.status === 'complete' ? 'コンプ済みの作品なので、新しいルートもクリア済みになります。' : ''}</p>`,
+      '<button data-again>やり直す</button><button class="primary" data-use>このルートで作る</button>');
+    $('[data-again]', dlg).onclick = () => choose();
+    $('[data-use]', dlg).onclick = async (e) => { e.target.disabled = true; try { await api('PUT', `/games/${g.id}/routes`, r); dlg.close(); await refresh(); toast('ルートを作りました。合っていれば確定してください'); } catch (x) { e.target.disabled = false; err(x); } };
+  };
+  const manual = (auto) => {
+    shell(`<p class="sub">依頼文をコピーしてClaudeを開きます。貼り付けて送り、返ってきた答えを全部コピーして、下に貼り付けてください。</p>${editionField}
+      <div><button data-copy>コピーしてClaudeを開く</button></div><label>Claudeの答え<textarea name="answer" rows="7"></textarea></label>`, `${auto ? '<button data-again>自動で調べる</button>' : ''}<button class="primary" data-read>内容を確認する</button>`);
+    $('[data-copy]', dlg).onclick = async () => { try { await copy(buildResearch(g, edition()), '', dlg); window.open('https://claude.ai/new', '_blank', 'noopener'); toast('コピーしました。開いた画面に貼り付けて送ってください'); } catch (x) { err(x); } };
+    $('[data-read]', dlg).onclick = () => { try { preview(parseRoutes($('[name=answer]', dlg).value)); } catch (x) { err(x); } };
+    if (auto) $('[data-again]', dlg).onclick = () => choose();
+  };
+  const wait = async () => {
+    shell('<p>攻略ページを調べています。数分かかります。</p><p class="sub">閉じても続きます。あとで同じボタンを押すと、結果を確認できます。</p>');
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 2500)); if (!here()) return;
+      const { job } = await api('GET', base).catch(() => ({ job: { phase: 'busy' } })); if (!here()) return;
+      if (job?.phase === 'done') return preview(checkRoutes(job.result));
+      if (job?.phase !== 'busy') { await choose(); return err(job?.error ?? '調べるのが途中で止まりました'); }
+    }
+  };
+  const choose = async () => {
+    const { cli } = await api('GET', base); if (!here()) return;
+    if (!cli) return manual(false);
+    shell(`<p>このPCのClaude Codeを使って攻略ページを調べ、ルートと順番をまとめます。Claudeの利用枠を少し使います。</p>${editionField}`, '<button data-manual>自分で貼り付ける</button><button class="primary" data-go>調べる</button>');
+    $('[data-manual]', dlg).onclick = () => manual(true);
+    $('[data-go]', dlg).onclick = async (e) => { e.target.disabled = true; try { await api('POST', base, { edition: edition() }); await wait(); } catch (x) { e.target.disabled = false; err(x); } };
+  };
+  try { const { job } = await api('GET', base); if (!here()) return; if (job?.phase === 'busy') await wait(); else if (job?.phase === 'done') preview(checkRoutes(job.result)); else await choose(); } catch (x) { err(x); }
+}
 function linkDialog(g) {
   addDialog(g);
   $('[name=q]', dlg).value = g.title; $('form', dlg).requestSubmit();
 }
 function addDialog(target) {
   target = target?.title ? target : null;
-  const merge = target && !target.routes.length;
-  dlg.innerHTML = `<div class="stack"><h2>${target ? 'VNDBの作品と結びつける' : '作品を追加'}</h2><form class="row" style="flex-wrap:nowrap"><input name="q" type="search" required placeholder="作品名、またはVNDBのURL" aria-label="作品名、またはVNDBのURL"><button class="primary">検索</button></form><p class="err" role="alert"></p><div id="hits"></div><div class="row between"><button class="text" data-manual ${target ? 'hidden' : ''}>手入力で追加する</button><button data-close>閉じる</button></div></div>`;
+  const merge = target && !target.vndb_id && !target.routes.length;
+  dlg.innerHTML = `<div class="stack"><h2>${target ? (target.vndb_id ? '別の版に変える' : 'VNDBの作品と結びつける') : '作品を追加'}</h2><form class="row" style="flex-wrap:nowrap"><input name="q" type="search" required placeholder="作品名、またはVNDBのURL" aria-label="作品名、またはVNDBのURL"><button class="primary">検索</button></form><p class="err" role="alert"></p><div id="hits"></div><div class="row between"><button class="text" data-manual ${target ? 'hidden' : ''}>手入力で追加する</button><button data-close>閉じる</button></div></div>`;
   dlg.showModal();
   $('[data-manual]', dlg).onclick = () => gameForm(null);
   $('form', dlg).onsubmit = async (e) => {
@@ -461,7 +507,7 @@ function addDialog(target) {
     try {
       const hits = await api('GET', `/vndb/search?q=${encodeURIComponent(e.target.q.value)}`);
       $('#hits').innerHTML = hits.length ? hits.map((h, i) => { const dup = state.games.some((g) => g.vndb_id === h.vndb_id); return `<div class="hit">${cover(h, false)}<div><b>${esc(h.title)}</b><br><span class="sub">${esc([h.brand, h.released].filter(Boolean).join('・'))}</span></div><button data-hit="${i}" ${dup && !merge ? 'disabled' : ''}>${dup ? (merge ? '登録済みとまとめる' : '登録済み') : '選ぶ'}</button></div>`; }).join('') : '<p class="sub">見つかりませんでした。別の表記で探すか、手入力で追加してください。</p>';
-      $('#hits').onclick = (ev) => { const h = ev.target.closest('[data-hit]'); if (!h) return; if (!target) return importForm(hits[h.dataset.hit], h); h.disabled = true; api('POST', `/games/${target.id}/link`, { vndb_id: hits[h.dataset.hit].vndb_id }).then(async (r) => { dlg.close(); if (r.id !== target.id) location.hash = `#/game/${r.id}`; await refresh(); toast(r.id === target.id ? '結びつけました' : '1つにまとめました'); }, (x) => { h.disabled = false; $('.err', dlg).textContent = x.message; }); };
+      $('#hits').onclick = (ev) => { const h = ev.target.closest('[data-hit]'); if (!h) return; if (!target) return importForm(hits[h.dataset.hit], h); h.disabled = true; h.textContent = '変えています…'; api('POST', `/games/${target.id}/link`, { vndb_id: hits[h.dataset.hit].vndb_id }).then(async (r) => { dlg.close(); if (r.id !== target.id) location.hash = `#/game/${r.id}`; await refresh(); toast(r.id === target.id ? (target.vndb_id ? '別の版に変えました' : '結びつけました') : '1つにまとめました'); }, (x) => { h.disabled = false; h.textContent = '選ぶ'; $('.err', dlg).textContent = x.message; }); };
     } catch (x) { $('#hits').textContent = ''; $('.err', dlg).textContent = x.message; } finally { b.disabled = false; }
   };
 }
@@ -528,6 +574,7 @@ const actions = {
   tap: (b) => { const id = b.dataset.v; if (!tap.picked.delete(id)) tap.picked.set(id, 1); b.classList.toggle('picked'); b.setAttribute('aria-pressed', tap.picked.has(id)); $('.tapbar').hidden = !tap.picked.size; $('.tapbar').innerHTML = tapBar(); },
   'tap-add': async (b) => { const { count } = await api('POST', '/played', { ids: [...tap.picked.keys()], status: b.dataset.v }); tap.picked.clear(); toast(`${count}本の登録を始めました。表紙などを取りながら進めます`); await refresh(); },
   relink: (b, g) => linkDialog(g),
+  research: (b, g) => researchDialog(g),
   score: (b, g) => scoreForm(b.dataset.id ? game(b.dataset.id) : g),
   'rank-by': (b) => { ui.rankBy = b.dataset.v; render(); },
   talk: () => { if (talk.on) talkStop(); else talkStart(); },

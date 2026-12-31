@@ -539,3 +539,51 @@ test('点数と一言を保存し、消せる。範囲外は受け付けない',
   const old = s.exportAll(); old.games.forEach((g) => delete g.comment); t.importAll(old); assert.equal(one(t, a).comment, '');
   s.updateGame(a, { score: null }); assert.equal(one(s, a).score, null);
 });
+
+test('調べた答えを確かめてから取り込み、おかしな答えは断る', async () => {
+  const { buildResearch, parseRoutes, checkRoutes } = await import('../public/research.js');
+  assert.ok(buildResearch({ title: '夏', brand: 'K', vndb_id: 'v1' }, 'PSP版').includes('PSP版'));
+  const r = parseRoutes('調べました。\n```json\n{"routes":[{"name":"A"},{"name":"真","requires":["A"],"spoiler":true}],"note":"A→真","source":"https://example.com/a","unsure":["B"]}\n```\n以上です');
+  assert.deepEqual([r.routes, r.source, r.unsure], [[{ name: 'A', requires: [], spoiler: false }, { name: '真', requires: [0], spoiler: true }], 'https://example.com/a', ['B']]);
+  assert.deepEqual(checkRoutes(r).routes, r.routes); // 二度通しても変わらない
+  assert.equal(parseRoutes('{"routes":[{"name":"A"}],"source":"javascript:alert(1)"}').source, null);
+  assert.throws(() => parseRoutes('分かりませんでした'), /読み取れません/);
+  assert.throws(() => checkRoutes({ routes: [{ name: 'A', requires: ['B'] }] }), /一覧にない/);
+  assert.throws(() => checkRoutes({ routes: [{ name: 'A', requires: ['B'] }, { name: 'B', requires: ['A'] }] }), /ぐるぐる/);
+  assert.throws(() => checkRoutes({ routes: [{ name: 'A' }, { name: 'A' }] }), /同じ名前/);
+});
+
+test('Claude Codeがあれば自動で調べ、なければ無いと答える', async () => {
+  const { createResearch } = await import('../src/research.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'cl-')), fake = join(dir, 'fake.mjs'), node = `"${process.execPath}" "${fake}"`;
+  writeFileSync(fake, `let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{if(process.argv[2]==='bad'){console.error('not logged in');process.exit(1)}console.log(JSON.stringify({result:'\`\`\`json\\n'+JSON.stringify({routes:[{name:s.includes('夏の話')&&s.includes('PSP')?'届いた':'届かない'}]})+'\\n\`\`\`'}))})`);
+  const s = openStore(':memory:'), g = s.createGame({ title: '夏の話' });
+  const until = async (r) => { for (;;) { const { job } = await r.state(g); if (job.phase !== 'busy') return job; await new Promise((f) => setTimeout(f, 20)); } };
+  const ok = createResearch({ store: s, command: node, check: `"${process.execPath}" --version` });
+  assert.equal((await ok.state(g)).cli, true);
+  ok.start(g, 'PSP版'); assert.throws(() => ok.start(g), /調べています/);
+  assert.equal((await until(ok)).result.routes[0].name, '届いた');
+  const ng = createResearch({ store: s, command: `${node} bad`, check: 'tsumi-no-such-command' });
+  assert.equal((await ng.state(g)).cli, false);
+  ng.start(g); assert.match((await until(ng)).error, /not logged in/);
+});
+
+test('別の版に付け替えると、点数や同じ名前のルートの進み具合は残る。起動時の付け替えは一度だけ', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-')), inbox = join(dir, 'inbox.json'), s = openStore(':memory:');
+  const g = s.createGame({ title: 'Ever17', status: 'complete', score: 95 }, { vndb_id: 'v19373', routes_state: 'auto' });
+  const vndb = { vn: async (id) => ({ vndb_id: id, title: 'Ever17 -the out of infinity-', brand: 'KID', released: '2002-08-29' }), characters: async () => { throw new Error('使わない'); } };
+  const make = () => createScanner({ store: s, vndb, saveCover: async () => {}, probe: {}, platform: 'test', wait: 0, inbox });
+  const a = make(); a.start(); a.stop();
+  assert.equal(one(s, g).routes.length, 9);
+  s.updateRoute(one(s, g).routes.find((r) => r.name === '優編 BAD END').id, { status: 'todo' });
+  writeFileSync(inbox, JSON.stringify([{ game: g, from: 'v19373', to: 'v17' }]));
+  const b = make(); b.start(); b.stop();
+  while (readdirSync(dir).includes('inbox.json')) await new Promise((r) => setTimeout(r, 10));
+  const x = one(s, g);
+  assert.deepEqual([x.vndb_id, x.brand, x.score, x.status, x.routes.length], ['v17', 'KID', 95, 'complete', 11]);
+  assert.deepEqual(x.routes.filter((r) => r.status !== 'done').map((r) => r.name), ['優編 BAD END']);
+  assert.match(x.order_note, /BAD ENDは条件に入りません/); assert.ok(!x.order_note.includes('EXTRA'));
+  b.useRoutes(g, { routes: [{ name: 'つぐみ編' }, { name: 'ココ編', requires: ['つぐみ編'] }], note: '自分の版' });
+  const c = make(); c.start(); c.stop(); // 調べて作ったルートは、次の起動でも用意した案に戻さない
+  assert.deepEqual([one(s, g).routes_state, one(s, g).order_note, one(s, g).routes.slice(0, 2).map((r) => r.name)], ['searched', '自分の版', ['つぐみ編', 'ココ編']]);
+});

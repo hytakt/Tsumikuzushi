@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { readFile, rename } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { InputError } from './db.mjs';
 import { detect, findGames, normalize, usefulNames } from './detect.mjs';
+import { checkRoutes } from '../public/research.js';
 import { routeCandidates } from './vndb.mjs';
 import { recommend, seedQueries, slimMeta } from './recommend.mjs';
 import { findPast, steamPlayed } from './past.mjs';
@@ -46,7 +48,7 @@ export function pick(name, hits) {
   return (a.votes ?? 0) >= 3 * Math.max(1, b.votes ?? 0) ? a : null;
 }
 
-export function createScanner({ store, vndb, saveCover, probe = windowsProbe, platform = process.platform, wait = 1500 }) {
+export function createScanner({ store, vndb, saveCover, probe = windowsProbe, inbox = null, platform = process.platform, wait = 1500 }) {
   const status = { phase: platform === 'win32' ? 'idle' : 'unsupported', done: 0, total: 0, added: 0, error: null };
   const sleep = () => new Promise((r) => setTimeout(r, wait));
   const checked = new Set();
@@ -87,6 +89,19 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
 
   const byTitle = new Map(Object.values(PRESETS).map((p) => [normalize(p.title), p]));
   const presetFor = (g) => PRESETS[g.vndb_id] ?? byTitle.get(normalize(g.title));
+  // アプリが入れた攻略順メモだけを新しいものに替える。自分で書いたメモは残す
+  const presetNotes = new Set(Object.values(PRESETS).map((p) => p.note).filter(Boolean));
+  function setRoutes(id, routes, o) {
+    const auto = store.setting('auto_notes', {}), now = store.game(id).order_note;
+    if (now && (presetNotes.has(now) || auto[id] === now)) store.clearOrderNote(id);
+    store.replaceRoutes(id, routes, o);
+    if (o.note) { auto[id] = o.note; store.setSetting('auto_notes', auto); }
+  }
+  // 調べて作ったルートを入れる
+  function useRoutes(id, body) {
+    let r; try { r = checkRoutes(body); } catch (e) { throw new InputError(e.message); }
+    store.game(id); setRoutes(id, r.routes, { state: 'searched', note: r.note, source: r.source });
+  }
   // 仮のルートにだけ案を当てる。確定したものと手を入れたものは、攻略ページへのリンクだけ付ける
   function applyPresets() {
     const applied = store.setting('preset_applied', {});
@@ -94,8 +109,8 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
       const p = presetFor(g); if (!p) continue;
       const sig = JSON.stringify(p.routes ?? null);
       if (p.routes && ['auto', 'preset'].includes(g.routes_state) && (g.routes_state === 'auto' || applied[g.id] !== sig)) {
-        store.replaceRoutes(g.id, p.routes, { state: 'preset', note: p.note, source: p.source }); applied[g.id] = sig;
-      } else if (g.routes_source !== p.source) store.setRoutesSource(g.id, p.source);
+        setRoutes(g.id, p.routes, { state: 'preset', note: p.note, source: p.source }); applied[g.id] = sig;
+      } else if (g.routes_source !== p.source && g.routes_state !== 'searched' && !(g.routes_state === 'ok' && g.routes_source)) store.setRoutesSource(g.id, p.source);
     }
     store.setSetting('preset_applied', applied);
   }
@@ -111,7 +126,7 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
   }
 
   // 題名のまま登録された作品を、あとからVNDBと結びつける
-  async function link(id, vn) {
+  async function link(id, vn, force = false) {
     const other = store.get('SELECT id, title FROM games WHERE vndb_id = ? AND id <> ?', vn.vndb_id, id);
     const g = store.game(id), had = store.get('SELECT 1 AS hit FROM routes WHERE game_id = ?', id);
     if (other) {
@@ -120,11 +135,25 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
       store.mergeGame(id, other.id);
       return { id: other.id };
     }
+    if (g.vndb_id && g.vndb_id !== vn.vndb_id) {
+      const p = presetFor(vn), swap = force || ['auto', 'preset'].includes(g.routes_state), list = p?.routes || !swap ? null : routeCandidates(await vndb.characters(vn.vndb_id));
+      store.relinkGame(id, vn);
+      // 名前が同じルートは進み具合ごと残る
+      if (swap) setRoutes(id, p?.routes ?? list, p?.routes ? { state: 'preset', note: p.note, source: p.source } : { state: 'auto' });
+      applyPresets(); await saveCover(id, vn);
+      return { id };
+    }
     store.linkGame(id, vn);
     if (!had) store.replaceRoutes(id, routeCandidates(await vndb.characters(vn.vndb_id)), { state: 'auto' });
     applyPresets();
     if (!g.cover) await saveCover(id, vn);
     return { id };
+  }
+  // 起動時に一度だけ行う付け替え。data/inbox.json に [{"game":35,"from":"v1","to":"v2"}] の形で置く
+  async function readInbox() {
+    let list; try { list = JSON.parse(await readFile(inbox, 'utf8')); } catch { return; }
+    for (const x of list) if (store.get('SELECT 1 AS hit FROM games WHERE id = ? AND vndb_id = ?', x.game, x.from)) { await link(x.game, await vndb.vn(x.to), true); await sleep(); }
+    await rename(inbox, `${inbox}.done`);
   }
   async function linkUnknown() {
     if (store.setting('link_rule') === RULE) return;
@@ -298,6 +327,7 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
     list: () => store.all("SELECT rowid AS id, * FROM found_games WHERE state IN ('pending', 'maybe', 'trial', 'past') ORDER BY state DESC, path").map((r) => ({ id: r.id, path: r.path, engine: r.engine, state: r.state, names: JSON.parse(r.names), suggestions: JSON.parse(r.suggestions) })),
     accept: (id, vndbId, how) => enqueue(() => acceptPast(id, vndbId, how)),
     addPlayed, browse: (q) => enqueue(() => vndb.browse(q)),
+    useRoutes,
     link: (id, vndbId) => enqueue(async () => link(id, await vndb.vn(vndbId ?? ''))),
     brands: () => { const m = new Map(); for (const x of store.metas()) for (const d of x.devs) { const o = m.get(d.id) ?? { ...d, n: 0 }; o.n++; m.set(d.id, o); } return [...m.values()].sort((a, b) => b.n - a.n); },
     // VNDBに無い作品は、見つけた名前のまま登録する
@@ -312,6 +342,7 @@ export function createScanner({ store, vndb, saveCover, probe = windowsProbe, pl
     start() {
       applyPresets();
       syncProgress(); saveTimer = setInterval(syncProgress, 60000); saveTimer.unref();
+      if (inbox) enqueue(readInbox).catch((e) => console.error('付け替えのエラー:', e.message));
       if (status.phase === 'unsupported') return;
       enqueue(refreshAuto).catch((e) => console.error('ルートの更新エラー:', e.message));
       const due = () => { const last = store.setting('last_scan'); if (store.setting('auto_scan', true) && (!last || Date.now() - new Date(last) > DAY || store.setting('match_rule') !== RULE)) run(); };

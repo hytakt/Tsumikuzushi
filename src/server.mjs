@@ -10,6 +10,7 @@ import { InputError, openStore } from './db.mjs';
 import { yearStats } from './stats.mjs';
 import { createVndb } from './vndb.mjs';
 import { createScanner } from './scanner.mjs';
+import { createResearch } from './research.mjs';
 import { createWatcher } from './watcher.mjs';
 
 const PUBLIC = fileURLToPath(new URL('../public/', import.meta.url));
@@ -42,7 +43,7 @@ export const coverSaver = (store, vndb, dataDir) => async (id, vn) => {
   try { const file = await vndb.saveCover(vn.vndb_id, vn.image, join(dataDir, 'covers')); if (file) store.setCover(id, file); } catch { /* 表紙なし */ }
 };
 
-export function createApp({ store, watcher, scanner, vndb, dataDir, lan = false, port = 0, build = '', dev = false }) {
+export function createApp({ store, watcher, scanner, vndb, dataDir, research = createResearch({ store }), lan = false, port = 0, build = '', dev = false }) {
   const files = assets();
   const covers = join(dataDir, 'covers');
   let key = store.setting('lan_key');
@@ -57,6 +58,9 @@ export function createApp({ store, watcher, scanner, vndb, dataDir, lan = false,
     ['PATCH', '/api/settings', ({ body }) => { for (const k of Object.keys(SETTINGS)) if (k in body) store.setSetting(k, Boolean(body[k])); }],
     ['POST', '/api/games', ({ body }) => ({ id: store.createGame(body) })],
     ['POST', '/api/games/:id/link', ({ id, body }) => scanner.link(id, body.vndb_id)],
+    ['GET', '/api/games/:id/research', ({ id }) => research.state(id)],
+    ['POST', '/api/games/:id/research', ({ id, body }) => { research.start(id, body.edition); }],
+    ['PUT', '/api/games/:id/routes', ({ id, body }) => { scanner.useRoutes(id, body); research.clear(id); }],
     ['POST', '/api/played', ({ body }) => scanner.addPlayed(body.ids ?? [], body.status)],
     ['GET', '/api/brands', () => scanner.brands()],
     ['GET', '/api/vndb/browse', ({ query }) => scanner.browse({ dev: query.get('dev') || undefined, page: Number(query.get('page')) || 1 })],
@@ -172,7 +176,7 @@ export async function main(args) {
   const build = buildId();
   const store = openStore(join(dataDir, 'tsumikuzushi.sqlite'));
   const vndb = createVndb();
-  const scanner = createScanner({ store, vndb, saveCover: coverSaver(store, vndb, dataDir) });
+  const scanner = createScanner({ store, vndb, saveCover: coverSaver(store, vndb, dataDir), inbox: join(dataDir, 'inbox.json') });
   const watcher = createWatcher(store, { onProcess: (p) => (store.setting('auto_scan', true) ? scanner.consider(p) : null) });
   const server = createApp({ store, watcher, scanner, vndb, dataDir, lan, port, build, dev: args.includes('--dev') });
   let retried = false;
